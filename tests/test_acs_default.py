@@ -123,6 +123,13 @@ class ACSDefault(unittest.TestCase):
                 self.assertLessEqual(len(label), 52)  # BIOS text menu
                 self.assertIn("menuentry '"+label+"'", uefi)
             image.check_acs_menus(bios, uefi, SELECTOR)
+            for invalid in (bios.replace('live-config.username=live', 'username=user', 1),
+                            bios.replace('live-config.nocomponents=user-setup,sudo', '', 1),
+                            bios.replace('priority=high', 'priority=high boot=live')):
+                with self.assertRaisesRegex(ValueError, 'live console'):
+                    image.check_acs_menus(invalid, uefi, SELECTOR)
+            with self.assertRaisesRegex(ValueError, 'live console'):
+                image.check_acs_menus(bios, uefi.replace('/live/eonox-console', '/missing'), SELECTOR)
             image.check_acs_menus(bios.replace(FLAG, ''), uefi.replace(FLAG, ''), None)
             for invalid in (bios.replace(FLAG, ''), bios.replace(FLAG, FLAG+' '+FLAG),
                             bios.replace('priority=high', FLAG)):

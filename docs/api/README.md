@@ -13,10 +13,10 @@ These examples describe a host with **eonoxd installed**. The OS-only installer 
 
 ### Example
 
-With a trusted host certificate, a liveness request looks like this. Replace the example hostname with the configured host and port.
+With a trusted host certificate, a liveness request looks like this. Replace the example hostname and use the configured port if it differs from the default of 36669.
 
 ```sh
-curl --fail --silent --show-error https://host.example.invalid/healthz
+curl --fail --silent --show-error https://host.example.invalid:36669/healthz
 ```
 
 A sample backend response is `{"service":"backend","status":"alive"}`. Continue with authenticated host inventory before judging readiness. Avoid sharing raw inventory or VM responses because they can identify hosts and workloads.

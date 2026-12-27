@@ -2,8 +2,8 @@
   "source": "linux-source-6.12_6.12.107-1_all.deb",
   "source_sha256": "775b9ef84d7fa7927ccebfec33fbbe9aeb2482ebf9a92c771aafd33fb6e2ee27",
   "rt_debian_tar_sha256": "d8c003ecac7c54f59c69dc61258f93d937dce90e70f53bb5a34dd58db13028ed",
-  "release": "6.12.107-virtmos-rt-amd64",
-  "package_version": "6.12.107-1+virtmos2",
+  "release": "6.12.107-eonox-rt-amd64",
+  "package_version": "6.12.107-2+eonox1",
   "acs_override_default": true,
   "acs_override_activation": "Eonox RT boot arguments",
   "debian_dsc_signer": "4644409808C171E05531DDEE054CB8F31343CF44",
@@ -16,7 +16,7 @@
   "proxmox_style_patch": "patches/acs-proxmox-6.12.107.patch",
   "proxmox_style_patch_sha256": "966341752fa69d9b2104083782ea37eef86922fd1799864ae603ea534caab1d9",
   "managed_irq_patch": "patches/managed-irq-6.12.107.patch",
-  "managed_irq_patch_sha256": "6330d72de6a9393d805d959e59f137e8ac2cb1c50776bdd07538650b7182e7b6",
+  "managed_irq_patch_sha256": "d576dc260805db25c940980c4dc86e067de3ec94f85d042813e8ea196868cbfe",
   "managed_irq_design": "https://lore.kernel.org/all/20261130212830.373057-1-atomlin@atomlin.com/",
   "managed_irq_abi": 1
 }

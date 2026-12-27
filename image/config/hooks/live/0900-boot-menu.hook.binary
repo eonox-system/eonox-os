@@ -2,7 +2,7 @@
 set -eu
 # Working directory is the generated binary tree. Select exact kernel files:
 # live-build's generic amd64 glob also matches the custom RT kernel.
-rt=6.12.107-virtmos-rt-amd64
+rt=6.12.107-eonox-rt-amd64
 standard=$(find live -maxdepth 1 -name 'vmlinuz-*-amd64' ! -name "vmlinuz-$rt" | sort -V | tail -n 1)
 test -n "$standard"
 version=${standard#live/vmlinuz-}
@@ -27,13 +27,13 @@ label install
   kernel /install/vmlinuz
   append initrd=/install/initrd.gz priority=high ---
 label live-rt
-  menu label Live OS (RT/ACS kernel, no preset login)
+  menu label Live OS (RT/ACS kernel, auto login)
   kernel /live/vmlinuz1
-  append initrd=/live/initrd1.img boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo pcie_acs_override=downstream,multifunction
+  append initrd=/live/initrd1.img boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo live-config.username=live live-config.hooks=file:///run/live/medium/live/eonox-console pcie_acs_override=downstream,multifunction
 label live-recovery
-  menu label Live OS (Debian recovery kernel, no preset login)
+  menu label Live OS (Debian recovery kernel, auto login)
   kernel /live/vmlinuz2
-  append initrd=/live/initrd2.img boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo
+  append initrd=/live/initrd2.img boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo live-config.username=live live-config.hooks=file:///run/live/medium/live/eonox-console
 EOF
 cat > boot/grub/grub.cfg <<'EOF'
 set default=0
@@ -42,12 +42,12 @@ menuentry 'Install Eonox OS (text, choose disk manually)' {
   linux /install/vmlinuz priority=high ---
   initrd /install/initrd.gz
 }
-menuentry 'Live OS (RT/ACS kernel, no preset login)' {
-  linux /live/vmlinuz1 boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo pcie_acs_override=downstream,multifunction
+menuentry 'Live OS (RT/ACS kernel, auto login)' {
+  linux /live/vmlinuz1 boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo live-config.username=live live-config.hooks=file:///run/live/medium/live/eonox-console pcie_acs_override=downstream,multifunction
   initrd /live/initrd1.img
 }
-menuentry 'Live OS (Debian recovery kernel, no preset login)' {
-  linux /live/vmlinuz2 boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo
+menuentry 'Live OS (Debian recovery kernel, auto login)' {
+  linux /live/vmlinuz2 boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo live-config.username=live live-config.hooks=file:///run/live/medium/live/eonox-console
   initrd /live/initrd2.img
 }
 EOF

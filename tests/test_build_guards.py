@@ -90,6 +90,35 @@ class BuildGuards(unittest.TestCase):
         self.assertEqual(image.sha(source/provenance['managed_irq_patch']),
                          provenance['managed_irq_patch_sha256'])
         self.assertEqual(provenance['managed_irq_abi'], 1)
+        patch_text = (source/provenance['managed_irq_patch']).read_text()
+        self.assertIn('__ATTR_RO(eonox_managed_irq)', patch_text)
+
+    def test_kernel_identity_matches_boot_and_package_inputs(self):
+        manifest = json.loads(image.INPUTS.read_text())
+        kernel = manifest['kernel']
+        config, = (image.ROOT/'kernel/configs').glob('*.config')
+        suffix, = [line.split('"')[1] for line in config.read_text().splitlines()
+                   if line.startswith('CONFIG_LOCALVERSION=')]
+        self.assertEqual(suffix, '-eonox-rt-amd64')
+        release = config.name.split('-', 1)[0] + suffix
+        self.assertEqual(kernel['release'], release)
+        self.assertEqual(kernel['package'], 'linux-image-'+release)
+        self.assertEqual(Path(kernel['path']).name,
+                         f"{kernel['package']}_{kernel['version']}_{manifest['architecture']}.deb")
+        base = image.ROOT/'image/config'
+        self.assertIn(kernel['package'], (base/'package-lists/base.list.chroot').read_text().splitlines())
+        for hook in ('0500-base-policy.hook.chroot', '0900-boot-menu.hook.binary'):
+            self.assertIn('rt='+release, (base/'hooks/live'/hook).read_text().splitlines())
+
+    def test_inspection_rejects_stale_kernel_and_grub_default(self):
+        kernel = json.loads(image.INPUTS.read_text())['kernel']
+        grub = (image.ROOT/'image'/image.BASE_GRUB).read_text()
+        image.check_kernel_identity(kernel, grub)
+        for field in ('package', 'release', 'version', 'sha256'):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'ISO kernel'):
+                image.check_kernel_identity(dict(kernel, **{field: 'old'}), grub)
+        with self.assertRaisesRegex(ValueError, 'GRUB default'):
+            image.check_kernel_identity(kernel, grub.replace(kernel['release'], 'stale'))
 
     def test_kernel_checksum_is_checked_before_package_use(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -97,11 +126,13 @@ class BuildGuards(unittest.TestCase):
             kernel = root/'kernel.deb'
             kernel.write_bytes(b'corrupted input')
             inputs = root/'inputs.json'
-            inputs.write_text(json.dumps({'eonoxd_included': False,
-                                         'kernel': {'path': 'kernel.deb', 'sha256': 'bad'}}))
-            with patch.object(image, 'ROOT', root), patch.object(image, 'INPUTS', inputs):
-                with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
-                    image.inputs()
+            with patch.object(image, 'ROOT', root), patch.object(image, 'INPUTS', inputs), \
+                    patch.dict(image.os.environ, EONOX_KERNEL_DEB=''):
+                for pin, error in [(None, 'verified SHA-256'), ('0'*64, 'checksum mismatch')]:
+                    inputs.write_text(json.dumps({'eonoxd_included': False,
+                                                 'kernel': {'path': 'kernel.deb', 'sha256': pin}}))
+                    with self.subTest(pin=pin), self.assertRaisesRegex(ValueError, error):
+                        image.inputs()
 
 
 if __name__ == '__main__':
