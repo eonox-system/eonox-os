@@ -1,0 +1,111 @@
+# Build the OS-only development ISO
+
+This recipe excludes the eonoxd package and all its binaries/services. It
+includes minimal Debian, QEMU/libvirt dependencies, custom RT/ACS and standard
+recovery kernels, `rt-tests` (including cyclictest), Vim, OpenSSH server and the
+text Debian Installer.
+
+The pinned builder is live-build `1:20250505+deb13u1`. Additional host tools:
+debootstrap, xorriso, squashfs-tools, dosfstools, mtools, cpio, isolinux,
+syslinux-common, grub-pc-bin, grub-efi-amd64-bin, util-linux and systemd-inhibit.
+Install builder tools separately; never run package installation on the host as
+part of an image recipe. The custom kernel `.deb` is supplied separately at
+the explicit path and hash in [packages/inputs.json](../packages/inputs.json).
+The [RT kernel documentation](../kernel/README.md) describes the included ACS
+patch, package rebuild and native grouping opt-out. The live RT menus
+and installed normal boot use `pcie_acs_override=downstream,multifunction`.
+The installer and live recovery entries omit this option. Use this
+compatibility default only with trusted workloads.
+
+## Installer and login
+
+The BIOS and UEFI install entries start the same text installer. It displays
+the EoNoX wordmark for two seconds before language selection. The installer
+still asks for storage, networking and credentials. Edit
+[`/etc/issue`](config/includes.chroot/etc/issue) to update both the installer
+and local login. Use plain ASCII that fits an 80-column terminal and avoid
+getty escape sequences. The image inspector compares the installed filesystem
+and the installer startup files with the recipe.
+
+## Choose the PCI boot settings
+
+The standard image keeps the kernel's usual PCI bus numbering. For Intel hosts
+that need extra bus numbers for SR-IOV, use the following prepare command
+in place of the standard one below.
+
+```sh
+python3 scripts/image.py prepare --intel-sriov
+```
+
+This adds `intel_iommu=on` and `pci=assign-busses` to the live RT and
+normal installed boot. The installer uses `pci=assign-busses` to keep PCI
+numbering consistent while configuring networking. Recovery entries omit
+these additions. Check management interface names and storage mappings
+before reusing configuration from another installation.
+
+The option does not create VFs or select a specific NIC. The operator can
+set `EONOX_PCI_REASSIGN=off` in `/etc/default/grub` and run `update-grub`
+to omit the extra bus argument from generated entries. Existing Eonox
+profiles retain their reviewed command lines.
+
+## Make targets
+
+From the repository root on a dedicated builder, run `make test` to check
+the recipe and `make preflight` to check the builder and verified kernel.
+Use `make iso-prepare` for an unprivileged configuration check.
+Use `make iso` to start a fresh job, assemble and inspect a public
+OS-only ISO. Run Make as an ordinary user. Only assembly invokes sudo.
+
+For an external package, set `KERNEL_DEB` on the Make command line.
+Its name, version, architecture and checksum must still match the
+manifest. Use `make iso INTEL_SRIOV=1` to enable the optional Intel policy.
+The final `ISO=` line gives the absolute path under `dist/`. Check
+`sha256sum -c SHA256SUMS` inside the export directory. To repeat the
+inspection, use `make inspect ISO=/absolute/path/under/dist/image.iso`.
+This build is independent of the management application and rejects
+application packages on public media.
+
+## Standard build
+
+From the repository root, on a dedicated Debian amd64 builder with at least
+12 GiB free after kernel preparation, run the following steps.
+
+```sh
+python3 scripts/image.py preflight
+python3 scripts/image.py prepare
+# Substitute the newly printed BUILD_DIRECTORY. Do not reuse a completed build.
+sudo python3 scripts/image.py build build-active/base-EXAMPLE
+python3 scripts/image.py inspect dist/base-EXAMPLE/eonox-base-trixie-amd64.iso
+```
+
+Preparation creates a fresh directory and stages the recipe with the
+verified custom kernel input. Root is needed only for assembly, in private
+mount/PID namespaces with sleep inhibition.
+No host image installation or existing VM lifecycle action is performed. Read
+`build-active/base-EXAMPLE/build.log` while the build runs. Use a fresh build directory for each run.
+Do not rerun a failed build or reuse an installer target. The build directory
+must be on a filesystem that supports device nodes and normal Linux permissions.
+
+The recipe stages only paths listed in [the image manifest](../packages/image-files.txt).
+Review additions before changing the list. Keep the two static profiles in
+`tuned/` and the overlay free of host-specific settings and keys.
+Package and bootstrap downloads are reused through
+`downloads/live-build-cache-aptutils-v1/`. The bootstrap includes apt-utils
+to keep its version consistent with apt in the binary-stage helper chroot.
+The ISO recipe uses the prebuilt kernel.
+Generated build trees, caches and ISO files stay ignored. Each output directory
+contains the ISO, SHA256SUMS, input/recipe manifest and, after inspection, a
+package manifest and static audit receipt. Signed rolling Debian mirrors are
+used; package manifests do not establish bit-for-bit reproducibility. Keep
+build/boot/install/physical/latency evidence separate.
+
+The installer late command runs `/usr/lib/eonox/finalize-install` inside the
+marked target. It finalizes signed Debian trixie/updates/security sources,
+hostname `eonox`, ordered SSH key generation and installed GRUB. With an EFI
+partition mounted, it refreshes both Debian and removable boot paths and derives
+their search UUID and GRUB prefix from the target filesystem. Existing EFI
+vendor data is retained. Completed finalization refuses replay.
+
+Image SSH host keys are removed before packaging. A first-boot unit generates
+keys before `ssh.service`. Each installation receives its own keys. Console/SSH
+user accounts and passwords are selected in the installer, not stored in the ISO.

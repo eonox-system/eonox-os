@@ -1,1 +1,74 @@
-# eonox-os
+# Eonox OS
+
+**Development image · Debian 13 amd64 · BIOS and UEFI**
+
+Eonox OS runs real-time virtual machines with QEMU/KVM and libvirt.
+It includes a PREEMPT_RT kernel, a Debian recovery kernel, two TuneD
+profiles and latency tools.
+
+Manage the base installation from the console or over SSH. The web
+interface and [management API](docs/api/README.md) require a separate
+application.
+
+## Install on a host
+
+Enable Intel VT-x or AMD-V and, for PCI passthrough, the IOMMU.
+UEFI installations require Secure Boot to be disabled.
+
+> [!WARNING]
+> The default RT boot enables PCIe ACS override. Devices in separate
+> software groups may still access each other through DMA. Use this
+> default only with trusted workloads. Review [native IOMMU grouping](kernel/README.md#acs-override-boot-policy)
+> before assigning devices to guests.
+
+1. [Build the ISO](#build-the-iso), run `sha256sum -c SHA256SUMS` in its
+   output directory and boot the verified image.
+2. Select **Install Eonox OS (text, choose disk manually)**. Configure
+   networking, storage and your account. **Partitioning can erase the
+   selected disk.** Check the target before confirming.
+3. Detach the installer and boot the RT kernel. The host generates SSH
+   keys on first boot. Keep the Debian recovery entry available.
+
+### Verify the first boot
+
+```sh
+uname -r
+cat /sys/kernel/realtime
+ls -l /dev/kvm
+systemctl is-active ssh
+```
+
+Expect the RT kernel, `1`, a KVM device and an active SSH service.
+Measure host and guest latency separately under representative load.
+
+## Build the ISO
+
+Use a dedicated Debian 13 amd64 builder with Debian mirror access and
+12 GiB free after kernel preparation. Install the [build tools](image/README.md)
+and supply the [RT kernel package](kernel/README.md) pinned in
+[packages/inputs.json](packages/inputs.json). The OS builds independently
+of the management application.
+
+Run as an ordinary user from the repository root. Only assembly uses sudo.
+
+```sh
+make test
+make preflight
+make iso
+```
+
+The final `ISO=` line points to the inspected image under `dist/base-*/`.
+
+| Option | Purpose |
+| --- | --- |
+| `make iso-prepare` | Stage a fresh build without sudo or ISO assembly. |
+| `KERNEL_DEB=/absolute/path/to/kernel.deb` | Append to `make preflight`, `make iso-prepare` or `make iso` to use an external copy of the pinned package. |
+| `make iso INTEL_SRIOV=1` | Enable [Intel IOMMU and PCI bus reassignment](image/README.md#choose-the-pci-boot-settings). Network interface names may change. |
+
+## Contribute
+
+Run `make test` without root or a kernel package. Review changes to the
+[image file list](packages/image-files.txt). Keep credentials, host keys
+and generated files out of Git. For installer changes, follow the
+[distribution checklist](docs/decisions/os-distribution.md#how-to-verify-a-release)
+and test BIOS, UEFI and recovery on disposable disks.

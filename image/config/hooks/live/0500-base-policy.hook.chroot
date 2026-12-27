@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+umask 022
+install -d -m 755 /var/cache/apt /var/cache/apt/archives /var/lib/apt/lists
+install -d -m 700 /var/cache/apt/archives/partial /var/lib/apt/lists/partial
+chown _apt:root /var/cache/apt/archives/partial /var/lib/apt/lists/partial
+# These operations run inside the disposable image root, never on the host.
+# The reusable kernel package can be configured before initramfs-tools itself.
+# Ensure its initrd exists after all runtime/live-boot packages are configured.
+rt=6.12.107-virtmos-rt-amd64
+if [ -s "/boot/initrd.img-$rt" ]; then
+  update-initramfs -u -k "$rt"
+else
+  update-initramfs -c -k "$rt"
+fi
+systemctl set-default multi-user.target
+systemctl mask apt-daily.timer apt-daily-upgrade.timer fstrim.timer
+systemctl mask apt-daily.service apt-daily-upgrade.service
+# Debian selects a profile when TuneD is first configured. Set the appliance
+# selection after package configuration for both live and installed systems.
+install -d -m0755 /etc/tuned/recommend.d
+printf '%s\n' '[eonox-realtime]' > /etc/tuned/recommend.d/00-eonox.conf
+printf '%s\n' eonox-realtime > /etc/tuned/active_profile
+printf '%s\n' manual > /etc/tuned/profile_mode
+systemctl enable tuned.service systemd-timesyncd.service
+systemctl enable ssh.service eonox-ssh-hostkeys.service
+chmod 755 /usr/lib/eonox/finalize-install
+# The package postinst may create build-chroot keys. Per-system keys are created
+# by the ordered first-boot unit after the filesystem has been installed.
+rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+mkdir -p /var/log/journal /usr/share/eonox
+systemd-tmpfiles --create --prefix /var/log/journal
+# Installed credentials are set interactively by Debian Installer.
+passwd -l root
+# Retain the Debian distribution ID and version for package tooling.
+# Replace the link without changing the vendor's /usr/lib/os-release.
+sed -e 's/^NAME=.*/NAME="Eonox"/' -e 's/^PRETTY_NAME=.*/PRETTY_NAME="Eonox (Debian 13)"/' /usr/lib/os-release > /etc/os-release.eonox
+mv -f /etc/os-release.eonox /etc/os-release
+for daemon in eonoxd virtmd vmplatform; do
+  test ! -e "/usr/lib/$daemon"
+  test ! -e "/etc/$daemon"
+  if dpkg-query -W -f='${db:Status-Status}' "$daemon" 2>/dev/null | grep -qx installed; then
+    echo "Unexpected $daemon package in OS-only image" >&2
+    exit 1
+  fi
+done
+dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\n' \
+  > /usr/share/eonox/packages.tsv

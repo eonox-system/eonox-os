@@ -1,0 +1,281 @@
+--- a/drivers/pci/quirks.c
++++ b/drivers/pci/quirks.c
+@@ -29,6 +29,8 @@
+ #include <linux/nvme.h>
+ #include <linux/platform_data/x86/apple.h>
+ #include <linux/pm_runtime.h>
++#include <linux/slab.h>
++#include <linux/string.h>
+ #include <linux/suspend.h>
+ #include <linux/switchtec.h>
+ #include "pci.h"
+@@ -288,123 +290,6 @@
+ 	return 0;
+ }
+ fs_initcall_sync(pci_apply_final_quirks);
+-
+-static bool acs_on_downstream;
+-static int acs_bdf_domain = -1, acs_bdf_bus, acs_bdf_devfn;
+-static bool acs_on_multifunction;
+-
+-#define NUM_ACS_IDS 16
+-struct acs_on_id {
+-	unsigned short vendor;
+-	unsigned short device;
+-};
+-static struct acs_on_id acs_on_ids[NUM_ACS_IDS];
+-static u8 max_acs_id;
+-
+-static __init int pcie_acs_override_setup(char *p)
+-{
+-	if (!p)
+-		return -EINVAL;
+-
+-	while (*p) {
+-        if (!strncmp(p, "bdf:", 4)) {
+-            unsigned int domain, bus, slot, function;
+-            if (sscanf(p + 4, "%x:%x:%x.%x", &domain, &bus, &slot, &function) == 4 &&
+-                domain <= 0xffff && bus <= 0xff && slot <= 0x1f && function <= 7) {
+-                acs_bdf_domain = domain;
+-                acs_bdf_bus = bus;
+-                acs_bdf_devfn = PCI_DEVFN(slot, function);
+-            } else {
+-                pr_warn("PCIe ACS invalid BDF selector\n");
+-            }
+-            goto next;
+-        }
+-		if (!strncmp(p, "downstream", 10))
+-			acs_on_downstream = true;
+-		if (!strncmp(p, "multifunction", 13))
+-			acs_on_multifunction = true;
+-		if (!strncmp(p, "id:", 3)) {
+-			char opt[5];
+-			int ret;
+-			long val;
+-
+-			if (max_acs_id >= NUM_ACS_IDS - 1) {
+-				pr_warn("Out of PCIe ACS override slots (%d)\n",
+-						NUM_ACS_IDS);
+-				goto next;
+-			}
+-
+-			p += 3;
+-			snprintf(opt, 5, "%s", p);
+-			ret = kstrtol(opt, 16, &val);
+-			if (ret) {
+-				pr_warn("PCIe ACS ID parse error %d\n", ret);
+-				goto next;
+-			}
+-			acs_on_ids[max_acs_id].vendor = val;
+-			p += strcspn(p, ":");
+-			if (*p != ':') {
+-				pr_warn("PCIe ACS invalid ID\n");
+-				goto next;
+-			}
+-
+-			p++;
+-			snprintf(opt, 5, "%s", p);
+-			ret = kstrtol(opt, 16, &val);
+-			if (ret) {
+-				pr_warn("PCIe ACS ID parse error %d\n", ret);
+-				goto next;
+-			}
+-			acs_on_ids[max_acs_id].device = val;
+-			max_acs_id++;
+-		}
+-next:
+-		p += strcspn(p, ",");
+-		if (*p == ',')
+-			p++;
+-	}
+-
+-	if (acs_on_downstream || acs_on_multifunction || max_acs_id || acs_bdf_domain >= 0)
+-		pr_warn("Warning: PCIe ACS overrides enabled; This may allow non-IOMMU protected peer-to-peer DMA\n");
+-
+-	return 0;
+-}
+-early_param("pcie_acs_override", pcie_acs_override_setup);
+-
+-static int pcie_acs_overrides(struct pci_dev *dev, u16 acs_flags)
+-{
+-	int i;
+-
+-	/* Never override ACS for legacy devices or devices with ACS caps */
+-	if (!pci_is_pcie(dev) ||
+-		pci_find_ext_capability(dev, PCI_EXT_CAP_ID_ACS))
+-			return -ENOTTY;
+-
+-    if (acs_bdf_domain >= 0 && pci_domain_nr(dev->bus) == acs_bdf_domain &&
+-        dev->bus->number == acs_bdf_bus && dev->devfn == acs_bdf_devfn)
+-        return 1;
+-
+-	for (i = 0; i < max_acs_id; i++)
+-		if (acs_on_ids[i].vendor == dev->vendor &&
+-			acs_on_ids[i].device == dev->device)
+-				return 1;
+-
+-	switch (pci_pcie_type(dev)) {
+-		case PCI_EXP_TYPE_DOWNSTREAM:
+-		case PCI_EXP_TYPE_ROOT_PORT:
+-			if (acs_on_downstream)
+-				return 1;
+-			break;
+-		case PCI_EXP_TYPE_ENDPOINT:
+-		case PCI_EXP_TYPE_UPSTREAM:
+-		case PCI_EXP_TYPE_LEG_END:
+-		case PCI_EXP_TYPE_RC_END:
+-			if (acs_on_multifunction && dev->multifunction)
+-				return 1;
+-	}
+-
+-	return -ENOTTY;
+-}
+ 
+ /*
+  * Decoding should be disabled for a PCI device during BAR sizing to avoid
+@@ -5250,8 +5135,6 @@
+ 	{ PCI_VENDOR_ID_CAVIUM, 0xA060, pci_quirk_mf_endpoint_acs },
+ 	/* APM X-Gene */
+ 	{ PCI_VENDOR_ID_AMCC, 0xE004, pci_quirk_xgene_acs },
+-	/* Enable overrides for missing ACS capabilities */
+-	{ PCI_ANY_ID, PCI_ANY_ID, pcie_acs_overrides },
+ 	/* Ampere Computing */
+ 	{ PCI_VENDOR_ID_AMPERE, 0xE005, pci_quirk_xgene_acs },
+ 	{ PCI_VENDOR_ID_AMPERE, 0xE006, pci_quirk_xgene_acs },
+@@ -5329,6 +5212,102 @@
+ };
+ 
+ /*
++ * Out-of-tree ACS override, admin-controlled workaround for platforms
++ * whose root ports / multifunction endpoints lack a real ACS capability
++ * but are known (by the admin) not to allow internal peer-to-peer DMA.
++ * Enabled via the pcie_acs_override= boot parameter.  This intentionally
++ * weakens IOMMU group isolation and must only be used when the admin has
++ * verified there is no unwanted peer-to-peer path on the affected device.
++ *
++ * NOTE: this __setup() handler runs very early during start_kernel(),
++ * before the slab allocator is available, so it must not use
++ * kmalloc()/kstrdup() and instead parses into a static buffer.
++ */
++static int pcie_acs_override_flags;
++#define PCI_ACS_OVERRIDE_DOWNSTREAM	BIT(0)
++#define PCI_ACS_OVERRIDE_MULTIFUNCTION	BIT(1)
++
++#define PCIE_ACS_OVERRIDE_MAX_IDS	32
++static char pcie_acs_override_ids[PCIE_ACS_OVERRIDE_MAX_IDS][10];
++static int pcie_acs_override_num_ids;
++
++static int __init pcie_acs_override_setup(char *str)
++{
++	char buf[256];
++	char *p = buf;
++	char *tok;
++
++	if (!str)
++		return 0;
++
++	strscpy(buf, str, sizeof(buf));
++
++	while ((tok = strsep(&p, ",")) != NULL) {
++		if (!*tok)
++			continue;
++		if (!strcmp(tok, "downstream"))
++			pcie_acs_override_flags |= PCI_ACS_OVERRIDE_DOWNSTREAM;
++		else if (!strcmp(tok, "multifunction"))
++			pcie_acs_override_flags |= PCI_ACS_OVERRIDE_MULTIFUNCTION;
++		else if (!strncmp(tok, "id:", 3) &&
++			 pcie_acs_override_num_ids < PCIE_ACS_OVERRIDE_MAX_IDS) {
++			strscpy(pcie_acs_override_ids[pcie_acs_override_num_ids],
++				tok + 3,
++				sizeof(pcie_acs_override_ids[0]));
++			pcie_acs_override_num_ids++;
++		}
++	}
++
++	return 1;
++}
++__setup("pcie_acs_override=", pcie_acs_override_setup);
++
++static bool pcie_acs_override_id_match(struct pci_dev *dev)
++{
++	char id[10];
++	int i;
++
++	if (!pcie_acs_override_num_ids)
++		return false;
++
++	snprintf(id, sizeof(id), "%04x:%04x", dev->vendor, dev->device);
++
++	for (i = 0; i < pcie_acs_override_num_ids; i++) {
++		if (!strcasecmp(pcie_acs_override_ids[i], id))
++			return true;
++	}
++
++	return false;
++}
++
++/*
++ * Returns 1 (granted) if the admin-supplied pcie_acs_override= parameter
++ * applies to this device, -ENOTTY otherwise (defer to normal handling).
++ */
++static int pcie_acs_override(struct pci_dev *dev, u16 acs_flags)
++{
++	if (!pcie_acs_override_flags && !pcie_acs_override_num_ids)
++		return -ENOTTY;
++
++	if (!pci_is_pcie(dev))
++		return -ENOTTY;
++
++	if ((pcie_acs_override_flags & PCI_ACS_OVERRIDE_DOWNSTREAM) &&
++	    (pci_pcie_type(dev) == PCI_EXP_TYPE_ROOT_PORT ||
++	     pci_pcie_type(dev) == PCI_EXP_TYPE_DOWNSTREAM))
++		return 1;
++
++	if ((pcie_acs_override_flags & PCI_ACS_OVERRIDE_MULTIFUNCTION) &&
++	    dev->multifunction)
++		return 1;
++
++	if (pcie_acs_override_id_match(dev))
++		return 1;
++
++	return -ENOTTY;
++}
++
++/*
+  * pci_dev_specific_acs_enabled - check whether device provides ACS controls
+  * @dev:	PCI device
+  * @acs_flags:	Bitmask of desired ACS controls
+@@ -5343,6 +5322,12 @@
+ {
+ 	const struct pci_dev_acs_enabled *i;
+ 	int ret;
++
++	ret = pcie_acs_override(dev, acs_flags);
++	if (ret >= 0) {
++		pci_info(dev, "Using ACS override (pcie_acs_override=)\n");
++		return ret;
++	}
+ 
+ 	/*
+ 	 * Allow devices that do not expose standard PCIe ACS capabilities
+--- a/Documentation/admin-guide/kernel-parameters.txt
++++ b/Documentation/admin-guide/kernel-parameters.txt
+@@ -4702,7 +4702,7 @@
+ 		norid		[S390] ignore the RID field and force use of
+ 				one PCI domain per PCI function
+ 
+-	pcie_acs_override= [PCIE] Override missing PCIe ACS support for:
++	pcie_acs_override= [PCIE] Assume PCIe ACS support for:
+ 			downstream
+ 				All downstream ports - full ACS capabilities
+ 			multifunction
+@@ -4710,7 +4710,8 @@
+ 			id:nnnn:nnnn
+ 				Specific device - full ACS capabilities
+ 				Specified as vid:did (vendor/device ID) in hex
+-			This does not create hardware isolation or an IOMMU.
++			This applies to matching devices even if ACS is reported
++			but disabled. It does not change hardware ACS controls.
+ 
+ 	pcie_aspm=	[PCIE] Forcibly enable or ignore PCIe Active State Power
+ 			Management.

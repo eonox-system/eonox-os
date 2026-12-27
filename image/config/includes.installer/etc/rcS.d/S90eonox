@@ -1,0 +1,8 @@
+#!/bin/sh
+# Debian Installer has selected its console. Leave serial terminals in text mode.
+if [ -r /eonox-banner ]; then
+    printf '\033[2J\033[H'
+    cat /eonox-banner
+    printf '\n    Starting the Eonox installer...\n'
+    sleep 2
+fi

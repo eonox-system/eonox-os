@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+# Reuse downloaded packages but always validate fresh signed repository metadata.
+lb config noauto \
+  --mode debian --distribution trixie --architecture amd64 \
+  --binary-image iso-hybrid --bootloaders 'syslinux grub-efi' \
+  --uefi-secure-boot disable --debian-installer live \
+  --debian-installer-gui false --debian-installer-distribution trixie \
+  --archive-areas 'main non-free-firmware' \
+  --mirror-bootstrap https://deb.debian.org/debian/ \
+  --mirror-chroot-security https://security.debian.org/debian-security/ \
+  --mirror-binary https://deb.debian.org/debian/ \
+  --mirror-binary-security https://security.debian.org/debian-security/ \
+  --apt apt-get --apt-recommends false --apt-secure true \
+  --apt-source-archives false --apt-indices false \
+  --debootstrap-options '--variant=minbase --include=apt-utils,ca-certificates' \
+  --linux-packages linux-image --linux-flavours amd64 \
+  --initramfs live-boot --initsystem systemd \
+  --bootappend-live 'boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo' \
+  --bootappend-install 'priority=high' \
+  --cache true --cache-packages true --cache-indices false \
+  --cache-stages bootstrap --checksums sha256 \
+  --chroot-filesystem squashfs --chroot-squashfs-compression-type zstd \
+  --chroot-squashfs-compression-level 9 \
+  --firmware-chroot false --firmware-binary false \
+  --iso-application 'Eonox development base - no eonoxd' \
+  --iso-publisher 'Eonox development project' \
+  --iso-volume EONOX_OS_DEV --image-name eonox-base \
+  --memtest none --loadlin false --win32-loader false --zsync false \
+  "$@"

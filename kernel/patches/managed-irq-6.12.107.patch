@@ -1,0 +1,549 @@
+VirtMOS: confine managed IRQs and storage queues to housekeeping CPUs
+
+Linux 6.12.107 PREEMPT_RT adaptation of the v18 design by Aaron Tomlin
+and Daniel Wagner, "blk: honor isolcpus configuration" (2026-11-30).
+https://lore.kernel.org/all/20261130212830.373057-1-atomlin@atomlin.com/
+
+Linux 6.12 has a separate blk-mq PCI mapper and lacks the newer
+blk_mq_num_possible_queues helper.
+Bound the 6.12 NVMe and virtio queue requests at their driver call sites.
+Keep minimum vector requirements for fixed-size sets and share eligible
+targets when necessary. Expose a read-only capability for pre-boot review.
+
+---
+diff --git a/block/blk-mq-cpumap.c b/block/blk-mq-cpumap.c
+--- a/block/blk-mq-cpumap.c
++++ b/block/blk-mq-cpumap.c
+@@ -11,6 +11,7 @@
+ #include <linux/smp.h>
+ #include <linux/cpu.h>
+ #include <linux/group_cpus.h>
++#include <linux/sched/isolation.h>
+ #include <linux/device/bus.h>
+ 
+ #include "blk.h"
+@@ -20,19 +21,22 @@
+ {
+ 	const struct cpumask *masks;
+ 	unsigned int queue, cpu;
++	unsigned int groups = managed_irq_queue_limit(qmap->nr_queues);
+ 
+-	masks = group_cpus_evenly(qmap->nr_queues);
++	masks = group_mask_cpus_evenly(groups,
++					housekeeping_cpumask(HK_TYPE_MANAGED_IRQ));
+ 	if (!masks) {
+ 		for_each_possible_cpu(cpu)
+ 			qmap->mq_map[cpu] = qmap->queue_offset;
+ 		return;
+ 	}
+ 
+-	for (queue = 0; queue < qmap->nr_queues; queue++) {
++	for (queue = 0; queue < groups; queue++) {
+ 		for_each_cpu(cpu, &masks[queue])
+ 			qmap->mq_map[cpu] = qmap->queue_offset + queue;
+ 	}
+ 	kfree(masks);
++	map_isolated_queue_cpus(qmap->mq_map, qmap->queue_offset, qmap->nr_queues);
+ }
+ EXPORT_SYMBOL_GPL(blk_mq_map_queues);
+ 
+@@ -84,6 +88,7 @@
+ 			qmap->mq_map[cpu] = qmap->queue_offset + queue;
+ 	}
+ 
++	map_isolated_queue_cpus(qmap->mq_map, qmap->queue_offset, qmap->nr_queues);
+ 	return;
+ 
+ fallback:
+diff --git a/block/blk-mq-pci.c b/block/blk-mq-pci.c
+--- a/block/blk-mq-pci.c
++++ b/block/blk-mq-pci.c
+@@ -4,6 +4,7 @@
+  */
+ #include <linux/kobject.h>
+ #include <linux/blkdev.h>
++#include <linux/group_cpus.h>
+ #include <linux/blk-mq-pci.h>
+ #include <linux/pci.h>
+ #include <linux/module.h>
+@@ -37,6 +38,7 @@
+ 			qmap->mq_map[cpu] = qmap->queue_offset + queue;
+ 	}
+ 
++	map_isolated_queue_cpus(qmap->mq_map, qmap->queue_offset, qmap->nr_queues);
+ 	return;
+ 
+ fallback:
+diff --git a/block/blk-mq-virtio.c b/block/blk-mq-virtio.c
+--- a/block/blk-mq-virtio.c
++++ b/block/blk-mq-virtio.c
+@@ -6,6 +6,7 @@
+ #include <linux/blk-mq-virtio.h>
+ #include <linux/virtio_config.h>
+ #include <linux/module.h>
++#include <linux/group_cpus.h>
+ #include "blk-mq.h"
+ 
+ /**
+@@ -38,6 +39,7 @@
+ 			qmap->mq_map[cpu] = qmap->queue_offset + queue;
+ 	}
+ 
++	map_isolated_queue_cpus(qmap->mq_map, qmap->queue_offset, qmap->nr_queues);
+ 	return;
+ 
+ fallback:
+diff --git a/block/blk-mq.c b/block/blk-mq.c
+--- a/block/blk-mq.c
++++ b/block/blk-mq.c
+@@ -3655,11 +3655,42 @@
+ 	return false;
+ }
+ 
++/*
++ * A mapped isolated submitter cannot keep a managed completion vector
++ * alive. Check the actual map, as hctx->cpumask can exclude submitters.
++ */
++static bool blk_mq_loses_irq_target(struct blk_mq_hw_ctx *hctx,
++				    unsigned int cpu, bool online)
++{
++	const struct cpumask *hk = housekeeping_cpumask(HK_TYPE_MANAGED_IRQ);
++	bool isolated = online;
++	unsigned int other;
++
++	if (!housekeeping_enabled(HK_TYPE_MANAGED_IRQ) || cpuhp_tasks_frozen ||
++	    system_state != SYSTEM_RUNNING || !hctx->nr_ctx ||
++	    hctx->type == HCTX_TYPE_POLL || cpumask_test_cpu(cpu, hk) == online ||
++	    blk_mq_map_queue_type(hctx->queue, hctx->type, cpu) != hctx)
++		return false;
++
++	for_each_online_cpu(other) {
++		if (other == cpu ||
++		    blk_mq_map_queue_type(hctx->queue, hctx->type, other) != hctx)
++			continue;
++		if (cpumask_test_cpu(other, hk))
++			return false;
++		isolated = true;
++	}
++	return isolated;
++}
++
+ static int blk_mq_hctx_notify_offline(unsigned int cpu, struct hlist_node *node)
+ {
+ 	struct blk_mq_hw_ctx *hctx = hlist_entry_safe(node,
+ 			struct blk_mq_hw_ctx, cpuhp_online);
+ 	int ret = 0;
++
++	if (blk_mq_loses_irq_target(hctx, cpu, false))
++		return -EBUSY;
+ 
+ 	if (!hctx->nr_ctx || blk_mq_hctx_has_online_cpu(hctx, cpu))
+ 		return 0;
+@@ -3720,6 +3751,9 @@
+ {
+ 	struct blk_mq_hw_ctx *hctx = hlist_entry_safe(node,
+ 			struct blk_mq_hw_ctx, cpuhp_online);
++
++	if (blk_mq_loses_irq_target(hctx, cpu, true))
++		return -EBUSY;
+ 
+ 	if (blk_mq_cpu_mapped_to_hctx(cpu, hctx))
+ 		clear_bit(BLK_MQ_S_INACTIVE, &hctx->state);
+diff --git a/drivers/block/virtio_blk.c b/drivers/block/virtio_blk.c
+--- a/drivers/block/virtio_blk.c
++++ b/drivers/block/virtio_blk.c
+@@ -3,6 +3,7 @@
+ #include <linux/spinlock.h>
+ #include <linux/slab.h>
+ #include <linux/blkdev.h>
++#include <linux/group_cpus.h>
+ #include <linux/hdreg.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -978,7 +979,7 @@
+ 	}
+ 
+ 	num_vqs = min_t(unsigned int,
+-			min_not_zero(num_request_queues, nr_cpu_ids),
++			min_not_zero(num_request_queues, managed_irq_queue_limit(nr_cpu_ids)),
+ 			num_vqs);
+ 
+ 	num_poll_vqs = min_t(unsigned int, poll_queues, num_vqs - 1);
+diff --git a/drivers/nvme/host/pci.c b/drivers/nvme/host/pci.c
+--- a/drivers/nvme/host/pci.c
++++ b/drivers/nvme/host/pci.c
+@@ -7,6 +7,7 @@
+ #include <linux/acpi.h>
+ #include <linux/async.h>
+ #include <linux/blkdev.h>
++#include <linux/group_cpus.h>
+ #include <linux/blk-mq.h>
+ #include <linux/blk-mq-pci.h>
+ #include <linux/blk-integrity.h>
+@@ -2440,7 +2441,8 @@
+ 	 */
+ 	if (dev->ctrl.quirks & NVME_QUIRK_SHARED_TAGS)
+ 		return 1;
+-	return num_possible_cpus() + dev->nr_write_queues + dev->nr_poll_queues;
++	return managed_irq_queue_limit(num_possible_cpus()) +
++		dev->nr_write_queues + dev->nr_poll_queues;
+ }
+ 
+ static int nvme_setup_io_queues(struct nvme_dev *dev)
+@@ -2455,8 +2457,8 @@
+ 	 * Sample the module parameters once at reset time so that we have
+ 	 * stable values to work with.
+ 	 */
+-	dev->nr_write_queues = write_queues;
+-	dev->nr_poll_queues = poll_queues;
++	dev->nr_write_queues = managed_irq_queue_limit(write_queues);
++	dev->nr_poll_queues = managed_irq_queue_limit(poll_queues);
+ 
+ 	/*
+ 	 * The initial number of allocated queue slots may be too large if the
+@@ -3189,8 +3191,8 @@
+ 	INIT_WORK(&dev->ctrl.reset_work, nvme_reset_work);
+ 	mutex_init(&dev->shutdown_lock);
+ 
+-	dev->nr_write_queues = write_queues;
+-	dev->nr_poll_queues = poll_queues;
++	dev->nr_write_queues = managed_irq_queue_limit(write_queues);
++	dev->nr_poll_queues = managed_irq_queue_limit(poll_queues);
+ 	dev->nr_allocated_queues = nvme_max_io_queues(dev) + 1;
+ 	dev->queues = kcalloc_node(dev->nr_allocated_queues,
+ 			sizeof(struct nvme_queue), GFP_KERNEL, node);
+diff --git a/drivers/scsi/virtio_scsi.c b/drivers/scsi/virtio_scsi.c
+--- a/drivers/scsi/virtio_scsi.c
++++ b/drivers/scsi/virtio_scsi.c
+@@ -22,6 +22,7 @@
+ #include <linux/virtio_scsi.h>
+ #include <linux/cpu.h>
+ #include <linux/blkdev.h>
++#include <linux/group_cpus.h>
+ #include <linux/blk-integrity.h>
+ #include <scsi/scsi_host.h>
+ #include <scsi/scsi_device.h>
+@@ -919,7 +920,7 @@
+ 
+ 	/* We need to know how many queues before we allocate. */
+ 	num_queues = virtscsi_config_get(vdev, num_queues) ? : 1;
+-	num_queues = min_t(unsigned int, nr_cpu_ids, num_queues);
++	num_queues = min_t(unsigned int, managed_irq_queue_limit(nr_cpu_ids), num_queues);
+ 
+ 	num_targets = virtscsi_config_get(vdev, max_target) + 1;
+ 
+diff --git a/fs/fuse/virtio_fs.c b/fs/fuse/virtio_fs.c
+--- a/fs/fuse/virtio_fs.c
++++ b/fs/fuse/virtio_fs.c
+@@ -9,6 +9,7 @@
+ #include <linux/pci.h>
+ #include <linux/interrupt.h>
+ #include <linux/group_cpus.h>
++#include <linux/sched/isolation.h>
+ #include <linux/pfn_t.h>
+ #include <linux/memremap.h>
+ #include <linux/module.h>
+@@ -873,10 +874,12 @@
+ 			fs->mq_map[cpu] = q;
+ 	}
+ 
++	map_isolated_queue_cpus(fs->mq_map, 0, fs->num_request_queues);
+ 	return;
+ fallback:
+ 	/* Attempt to map evenly in groups over the CPUs */
+-	masks = group_cpus_evenly(fs->num_request_queues);
++	masks = group_mask_cpus_evenly(fs->num_request_queues,
++					housekeeping_cpumask(HK_TYPE_MANAGED_IRQ));
+ 	/* If even this fails we default to all CPUs use queue zero */
+ 	if (!masks) {
+ 		for_each_possible_cpu(cpu)
+@@ -889,6 +892,7 @@
+ 			fs->mq_map[cpu] = q;
+ 	}
+ 	kfree(masks);
++	map_isolated_queue_cpus(fs->mq_map, 0, fs->num_request_queues);
+ }
+ 
+ /* Virtqueue interrupt handler */
+@@ -940,9 +944,9 @@
+ 	if (fs->num_request_queues == 0)
+ 		return -EINVAL;
+ 
+-	/* Truncate nr of request queues to nr_cpu_id */
++	/* Bound request queues by eligible interrupt targets. */
+ 	fs->num_request_queues = min_t(unsigned int, fs->num_request_queues,
+-					nr_cpu_ids);
++					managed_irq_queue_limit(nr_cpu_ids));
+ 	fs->nvqs = VQ_REQUEST + fs->num_request_queues;
+ 	fs->vqs = kcalloc(fs->nvqs, sizeof(fs->vqs[VQ_HIPRIO]), GFP_KERNEL);
+ 	if (!fs->vqs)
+diff --git a/include/linux/group_cpus.h b/include/linux/group_cpus.h
+--- a/include/linux/group_cpus.h
++++ b/include/linux/group_cpus.h
+@@ -9,6 +9,11 @@
+ #include <linux/kernel.h>
+ #include <linux/cpu.h>
+ 
++struct cpumask *group_mask_cpus_evenly(unsigned int numgrps,
++				       const struct cpumask *allowed);
++unsigned int managed_irq_queue_limit(unsigned int limit);
++void map_isolated_queue_cpus(unsigned int *map, unsigned int offset,
++			     unsigned int count);
+ struct cpumask *group_cpus_evenly(unsigned int numgrps);
+ 
+ #endif
+diff --git a/kernel/irq/affinity.c b/kernel/irq/affinity.c
+--- a/kernel/irq/affinity.c
++++ b/kernel/irq/affinity.c
+@@ -8,6 +8,36 @@
+ #include <linux/slab.h>
+ #include <linux/cpu.h>
+ #include <linux/group_cpus.h>
++#include <linux/sched/isolation.h>
++#include <linux/kobject.h>
++
++/* Stable capability ABI for previewing a future managed_irq boot. */
++#ifdef CONFIG_CPU_ISOLATION
++static ssize_t virtmos_managed_irq_show(struct kobject *kobj,
++				      struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "1\n");
++}
++
++static struct kobj_attribute virtmos_managed_irq_attr = __ATTR_RO(virtmos_managed_irq);
++
++static int __init virtmos_irq_init(void)
++{
++	return sysfs_create_file(kernel_kobj, &virtmos_managed_irq_attr.attr);
++}
++late_initcall(virtmos_irq_init);
++#endif
++
++static void irq_reserved_mask(struct cpumask *mask)
++{
++	const struct cpumask *hk = housekeeping_cpumask(HK_TYPE_MANAGED_IRQ);
++
++	if (!housekeeping_enabled(HK_TYPE_MANAGED_IRQ))
++		cpumask_copy(mask, irq_default_affinity);
++	else if (!cpumask_and(mask, irq_default_affinity, hk) ||
++		 !cpumask_intersects(mask, cpu_online_mask))
++		cpumask_copy(mask, hk);
++}
+ 
+ static void default_calc_sets(struct irq_affinity *affd, unsigned int affvecs)
+ {
+@@ -62,7 +92,7 @@
+ 
+ 	/* Fill out vectors at the beginning that don't need affinity */
+ 	for (curvec = 0; curvec < affd->pre_vectors; curvec++)
+-		cpumask_copy(&masks[curvec].mask, irq_default_affinity);
++		irq_reserved_mask(&masks[curvec].mask);
+ 
+ 	/*
+ 	 * Spread on present CPUs starting from affd->pre_vectors. If we
+@@ -70,8 +100,14 @@
+ 	 */
+ 	for (i = 0, usedvecs = 0; i < affd->nr_sets; i++) {
+ 		unsigned int this_vecs = affd->set_size[i];
+-		int j;
+-		struct cpumask *result = group_cpus_evenly(this_vecs);
++		unsigned int groups = managed_irq_queue_limit(this_vecs);
++		struct cpumask *result;
++		unsigned int j;
++
++		if (!groups)
++			continue;
++		result = group_mask_cpus_evenly(groups,
++					       housekeeping_cpumask(HK_TYPE_MANAGED_IRQ));
+ 
+ 		if (!result) {
+ 			kfree(masks);
+@@ -79,7 +115,7 @@
+ 		}
+ 
+ 		for (j = 0; j < this_vecs; j++)
+-			cpumask_copy(&masks[curvec + j].mask, &result[j]);
++			cpumask_copy(&masks[curvec + j].mask, &result[j % groups]);
+ 		kfree(result);
+ 
+ 		curvec += this_vecs;
+@@ -92,7 +128,7 @@
+ 	else
+ 		curvec = affd->pre_vectors + usedvecs;
+ 	for (; curvec < nvecs; curvec++)
+-		cpumask_copy(&masks[curvec].mask, irq_default_affinity);
++		irq_reserved_mask(&masks[curvec].mask);
+ 
+ 	/* Mark the managed interrupts */
+ 	for (i = affd->pre_vectors; i < nvecs - affd->post_vectors; i++)
+@@ -121,6 +157,8 @@
+ 	} else {
+ 		cpus_read_lock();
+ 		set_vecs = cpumask_weight(cpu_possible_mask);
++		if (housekeeping_enabled(HK_TYPE_MANAGED_IRQ))
++			set_vecs = max(minvec - resv, managed_irq_queue_limit(set_vecs));
+ 		cpus_read_unlock();
+ 	}
+ 
+diff --git a/kernel/irq/irqdesc.c b/kernel/irq/irqdesc.c
+--- a/kernel/irq/irqdesc.c
++++ b/kernel/irq/irqdesc.c
+@@ -260,6 +260,20 @@
+ }
+ IRQ_ATTR_RO(chip_name);
+ 
++/* Report kernel ownership without requiring debugfs or driver name guesses. */
++static ssize_t affinity_managed_show(struct kobject *kobj,
++				     struct kobj_attribute *attr, char *buf)
++{
++	struct irq_desc *desc = container_of(kobj, struct irq_desc, kobj);
++	bool managed;
++
++	raw_spin_lock_irq(&desc->lock);
++	managed = irqd_affinity_is_managed(&desc->irq_data);
++	raw_spin_unlock_irq(&desc->lock);
++	return sysfs_emit(buf, "%u\n", managed);
++}
++IRQ_ATTR_RO(affinity_managed);
++
+ static ssize_t hwirq_show(struct kobject *kobj,
+ 			  struct kobj_attribute *attr, char *buf)
+ {
+@@ -348,6 +362,7 @@
+ static struct attribute *irq_attrs[] = {
+ 	&per_cpu_count_attr.attr,
+ 	&chip_name_attr.attr,
++	&affinity_managed_attr.attr,
+ 	&hwirq_attr.attr,
+ 	&type_attr.attr,
+ 	&wakeup_attr.attr,
+diff --git a/lib/group_cpus.c b/lib/group_cpus.c
+--- a/lib/group_cpus.c
++++ b/lib/group_cpus.c
+@@ -8,6 +8,7 @@
+ #include <linux/cpu.h>
+ #include <linux/sort.h>
+ #include <linux/group_cpus.h>
++#include <linux/sched/isolation.h>
+ 
+ #ifdef CONFIG_SMP
+ 
+@@ -330,8 +331,9 @@
+ }
+ 
+ /**
+- * group_cpus_evenly - Group all CPUs evenly per NUMA/CPU locality
++ * group_mask_cpus_evenly - Group selected CPUs evenly per NUMA/CPU locality
+  * @numgrps: number of groups
++ * @allowed: possible CPUs eligible for grouping
+  *
+  * Return: cpumask array if successful, NULL otherwise. And each element
+  * includes CPUs assigned to this group
+@@ -341,10 +343,11 @@
+  *	1) allocate present CPUs on these groups evenly first
+  *	2) allocate other possible CPUs on these groups evenly
+  *
+- * We guarantee in the resulted grouping that all CPUs are covered, and
++ * We guarantee in the resulted grouping that all eligible CPUs are covered, and
+  * no same CPU is assigned to multiple groups
+  */
+-struct cpumask *group_cpus_evenly(unsigned int numgrps)
++struct cpumask *group_mask_cpus_evenly(unsigned int numgrps,
++				       const struct cpumask *allowed)
+ {
+ 	unsigned int curgrp = 0, nr_present = 0, nr_others = 0;
+ 	cpumask_var_t *node_to_cpumask;
+@@ -383,7 +386,7 @@
+ 	 * from API user viewpoint since 2-stage spread is sort of
+ 	 * optimization.
+ 	 */
+-	cpumask_copy(npresmsk, data_race(cpu_present_mask));
++	cpumask_and(npresmsk, data_race(cpu_present_mask), allowed);
+ 
+ 	/* grouping present CPUs first */
+ 	ret = __group_cpus_evenly(curgrp, numgrps, node_to_cpumask,
+@@ -402,7 +405,7 @@
+ 		curgrp = 0;
+ 	else
+ 		curgrp = nr_present;
+-	cpumask_andnot(npresmsk, cpu_possible_mask, npresmsk);
++	cpumask_andnot(npresmsk, allowed, npresmsk);
+ 	ret = __group_cpus_evenly(curgrp, numgrps, node_to_cpumask,
+ 				  npresmsk, nmsk, masks);
+ 	if (ret >= 0)
+@@ -427,7 +430,8 @@
+ 	return masks;
+ }
+ #else /* CONFIG_SMP */
+-struct cpumask *group_cpus_evenly(unsigned int numgrps)
++struct cpumask *group_mask_cpus_evenly(unsigned int numgrps,
++				       const struct cpumask *allowed)
+ {
+ 	struct cpumask *masks;
+ 
+@@ -439,8 +443,64 @@
+ 		return NULL;
+ 
+ 	/* assign all CPUs(cpu 0) to the 1st group only */
+-	cpumask_copy(&masks[0], cpu_possible_mask);
++	cpumask_copy(&masks[0], allowed);
+ 	return masks;
+ }
+ #endif /* CONFIG_SMP */
++EXPORT_SYMBOL_GPL(group_mask_cpus_evenly);
++
++struct cpumask *group_cpus_evenly(unsigned int numgrps)
++{
++	return group_mask_cpus_evenly(numgrps, cpu_possible_mask);
++}
+ EXPORT_SYMBOL_GPL(group_cpus_evenly);
++
++/* Keep each driver's existing sizing policy on ordinary boots. */
++unsigned int managed_irq_queue_limit(unsigned int limit)
++{
++	if (!housekeeping_enabled(HK_TYPE_MANAGED_IRQ))
++		return limit;
++	return min(limit, cpumask_weight(housekeeping_cpumask(HK_TYPE_MANAGED_IRQ)));
++}
++EXPORT_SYMBOL_GPL(managed_irq_queue_limit);
++
++/*
++ * Inherit the queue of an online housekeeping CPU. The IRQ mask describes
++ * completion targets, not all submitters. Never send an isolated CPU to a
++ * queue backed solely by offline CPUs. Offsets matter for read/poll sets.
++ */
++void map_isolated_queue_cpus(unsigned int *map, unsigned int offset,
++			     unsigned int count)
++{
++	const struct cpumask *hk = housekeeping_cpumask(HK_TYPE_MANAGED_IRQ);
++	unsigned long *active;
++	unsigned int cpu, first, q = 0;
++
++	if (!count || !housekeeping_enabled(HK_TYPE_MANAGED_IRQ))
++		return;
++
++	first = cpumask_any_and(hk, cpu_online_mask);
++	if (first >= nr_cpu_ids)
++		return;
++
++	active = bitmap_zalloc(count, GFP_KERNEL);
++	if (active) {
++		for_each_cpu_and(cpu, hk, cpu_online_mask) {
++			if (map[cpu] - offset < count)
++				__set_bit(map[cpu] - offset, active);
++		}
++	}
++	for_each_cpu_andnot(cpu, cpu_possible_mask, hk) {
++		if (!active) {
++			map[cpu] = map[first];
++			continue;
++		}
++		q = find_next_bit_wrap(active, count, q);
++		if (q == count)
++			break;
++		map[cpu] = offset + q;
++		q = (q + 1) % count;
++	}
++	bitmap_free(active);
++}
++EXPORT_SYMBOL_GPL(map_isolated_queue_cpus);

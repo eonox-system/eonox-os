@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""Prepare/build/audit an OS-only image; never install it or access host disks."""
+import argparse
+import gzip
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+INPUTS = ROOT / 'packages/inputs.json'
+MENU = Path('config/hooks/live/0900-boot-menu.hook.binary')
+ISSUE = Path('config/includes.chroot/etc/issue')
+INSTALLER = Path('config/includes.installer')
+SPLASH = 'etc/rcS.d/S90eonox'
+BASE_GRUB = Path('config/includes.chroot/etc/default/grub.d/60-eonox.cfg')
+INTEL_GRUB = Path('etc/default/grub.d/61-eonox-intel-sriov.cfg')
+INTEL_INPUT = ROOT/'packages'/INTEL_GRUB.name
+INTEL_ARGS = ('intel_iommu=on', 'pci=assign-busses')
+TOOLS = ('lb', 'debootstrap', 'xorriso', 'mksquashfs', 'unsquashfs', 'mformat',
+         'mkfs.vfat', 'cpio', 'unshare', 'systemd-inhibit', 'dpkg-deb')
+
+
+def run(args, **kw):
+    return subprocess.run([str(a) for a in args], check=True, **kw)
+
+
+def output(args, **kw):
+    return subprocess.check_output([str(a) for a in args], text=True, **kw)
+
+
+def sha(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def forbidden_image_paths(listing):
+    # OS helpers live in /usr/lib/eonox; the application owns /usr/lib/eonoxd.
+    # Match complete path components rather than rejecting the shared prefix.
+    directories = [root + name for root in ('/usr/lib/', '/etc/', '/var/lib/')
+                   for name in ('eonoxd', 'virtmd', 'vmplatform')]
+    if any(re.search(re.escape(path) + r'(?:/|\s|$)', listing) for path in directories):
+        return True
+    return bool(re.search(r'/(?:(?:eonoxd|virtmd|vmplatform)(?:-agent)?\.service|x710_noari\.ko(?:\.(?:xz|zst|gz))?)(?:\s|$)', listing))
+
+
+def inputs():
+    data = json.loads(INPUTS.read_text())
+    if data.get('eonoxd_included') is not False:
+        raise ValueError('This recipe supports only the OS-only milestone')
+    kernel = data['kernel']
+    path = Path(os.environ.get('EONOX_KERNEL_DEB') or ROOT/kernel['path']).resolve()
+    if not path.is_file():
+        raise ValueError('Missing RT kernel package. See kernel/README.md or set KERNEL_DEB when running make.')
+    if sha(path) != kernel['sha256']:
+        raise ValueError('Kernel checksum mismatch: ' + str(path))
+    for field, value in [('Package', kernel['package']), ('Version', kernel['version']),
+                         ('Architecture', data['architecture'])]:
+        if output(['dpkg-deb', '-f', path, field]).strip() != value:
+            raise ValueError('Kernel ' + field + ' mismatch')
+    return data, path
+
+
+def builder_version():
+    return output(['dpkg-query', '-W', '-f=${Version}', 'live-build']).strip()
+
+
+def preflight():
+    data, _ = inputs()
+    missing = [x for x in TOOLS if not shutil.which(x)]
+    free = shutil.disk_usage(ROOT).free
+    errors = []
+    if missing:
+        errors.append('Missing tools: ' + ', '.join(missing))
+    if free < 12 * 1024**3:
+        errors.append('Need at least 12 GiB free for this development recipe')
+    if output(['dpkg', '--print-architecture']).strip() != data['architecture']:
+        errors.append('Native amd64 build host required')
+    if shutil.which('lb') and builder_version() != data['live_build_version']:
+        errors.append('live-build version differs from packages/inputs.json')
+    print(json.dumps({'free_gib': round(free/1024**3, 2), 'missing': missing,
+                      'errors': errors, 'kernel_hash_verified': True,
+                      'eonoxd_included': False}, indent=2))
+    if errors:
+        raise SystemExit(1)
+
+
+def tuned_profiles():
+    source = ROOT/'tuned'
+    profiles = [source/name/'tuned.conf' for name in ('eonox-realtime', 'eonox-default')]
+    if any(p.resolve() != p or not p.is_file() for p in profiles):
+        raise ValueError('Expected both static TuneD profiles inside this checkout')
+    return profiles
+
+
+def recipe_hash(intel_sriov=False):
+    h = hashlib.sha256()
+    h.update(Path(__file__).read_bytes())
+    h.update(b'intel-sriov' if intel_sriov else b'standard')
+    for base in ('image', 'packages', 'kernel'):
+        for p in sorted((ROOT/base).rglob('*')):
+            if p.is_symlink():
+                raise ValueError('Unexpected symlink in recipe')
+            if p.is_file():
+                h.update(str(p.relative_to(ROOT)).encode() + b'\0' + p.read_bytes())
+    for profile in tuned_profiles():
+        h.update(profile.parent.name.encode() + b'\0' + profile.read_bytes())
+    return h.hexdigest()
+
+
+def boot_menu(intel_sriov):
+    source = (ROOT/'image'/MENU).read_text()
+    if not intel_sriov:
+        return source
+    # Keep the installer's PCI enumeration consistent with the target so
+    # device names used for management networking can survive the first boot.
+    # Arguments before --- are installer-only. GRUB owns the installed policy.
+    for anchor, replacement in (
+        ('priority=high ---', 'priority=high pci=assign-busses ---'),
+        (' pcie_acs_override=', ' ' + ' '.join(INTEL_ARGS) + ' pcie_acs_override='),
+    ):
+        if source.count(anchor) != 2:
+            raise ValueError('Expected one BIOS and one UEFI menu entry for '+anchor)
+        source = source.replace(anchor, replacement)
+    return source
+
+
+def stage_boot_policy(build, intel_sriov):
+    (build/MENU).write_text(boot_menu(intel_sriov))
+    shutil.copyfile(build/ISSUE, build/INSTALLER/'eonox-banner')
+    (build/INSTALLER/SPLASH).chmod(0o755)
+    if intel_sriov:
+        shutil.copy2(INTEL_INPUT, build/'config/includes.chroot'/INTEL_GRUB)
+
+
+def stage_image(build):
+    # Ignore all other files, including untracked local credentials and caches.
+    base = ROOT/'image'
+    for name in (ROOT/'packages/image-files.txt').read_text().splitlines():
+        relative = Path(name)
+        if relative.is_absolute() or '..' in relative.parts or not relative.parts:
+            raise ValueError('Unsafe image manifest path')
+        source = base/relative
+        if source.resolve() != source or not source.is_file():
+            raise ValueError('Expected a regular image input: ' + name)
+        dest = build/relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+        dest.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
+
+
+def prepare(intel_sriov=False):
+    preflight()
+    data, kernel = inputs()
+    active = ROOT/'build-active'
+    active.mkdir(exist_ok=True)
+    if active.is_symlink():
+        raise ValueError('Active build root must be a real directory')
+    build = Path(tempfile.mkdtemp(prefix='base-', dir=active))
+    stage_image(build)
+    stage_boot_policy(build, intel_sriov)
+    # Bootstrap cache identity changes when the minbase include set changes.
+    # Keep apt-utils in the raw bootstrap: live-build's binary stage installs
+    # tools with --no-upgrade and otherwise cannot pair security apt-utils with
+    # an older cached apt. Signed payload updates still run normally.
+    cache = ROOT/'downloads/live-build-cache-aptutils-v1'
+    cache.mkdir(parents=True, exist_ok=True)
+    (build/'cache').symlink_to(cache)
+    for p in (build/'auto').rglob('*'):
+        if p.is_file():
+            p.chmod(0o755)
+    for p in (build/'config/hooks').rglob('*.hook.*'):
+        p.chmod(0o755)
+    packages = build/'config/packages.chroot'
+    packages.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(kernel, packages/Path(data['kernel']['path']).name)
+    for source in tuned_profiles():
+        dest = build/'config/includes.chroot/etc/tuned/profiles'/source.parent.name
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, dest/'tuned.conf')
+    includes = build/'config/includes.chroot/usr/share/eonox'
+    includes.mkdir(parents=True, exist_ok=True)
+    manifest = {'inputs': data, 'recipe_sha256': recipe_hash(intel_sriov),
+                'intel_sriov': intel_sriov,
+                'live_build_version': builder_version(),
+                'created_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                'repository_policy': 'signed rolling trixie; resolved package manifest recorded',
+                'eonoxd_included': False}
+    (build/'build-inputs.json').write_text(json.dumps(manifest, indent=2)+'\n')
+    shutil.copy2(build/'build-inputs.json', includes/'build-inputs.json')
+    run(['lb', 'config'], cwd=build)
+    build_path(build)
+    print('BUILD_DIRECTORY=' + str(build), flush=True)
+    return build
+
+
+def build_path(value):
+    path = Path(value).resolve()
+    if (ROOT/'build-active').is_symlink() or path.parent != (ROOT/'build-active').resolve() or not (path/'build-inputs.json').is_file():
+        raise ValueError('Expected a prepared directory directly under build-active')
+    saved = json.loads((path/'build-inputs.json').read_text())
+    intel_sriov = saved.get('intel_sriov', False)
+    if not isinstance(intel_sriov, bool) or saved['recipe_sha256'] != recipe_hash(intel_sriov):
+        raise ValueError('Recipe changed since prepare; prepare a new build directory')
+    overlay = path/'config/includes.chroot'
+    grub = overlay/INTEL_GRUB
+    for staged, source in [(ISSUE, ISSUE), (INSTALLER/'eonox-banner', ISSUE),
+                           (INSTALLER/SPLASH, INSTALLER/SPLASH)]:
+        if (path/staged).read_bytes() != (ROOT/'image'/source).read_bytes():
+            raise ValueError('Staged Eonox banner differs from the recipe')
+    if (json.loads((overlay/'usr/share/eonox/build-inputs.json').read_text()) != saved
+            or (path/MENU).read_text() != boot_menu(intel_sriov)
+            or (path/BASE_GRUB).read_bytes() != (ROOT/'image'/BASE_GRUB).read_bytes()
+            or grub.exists() != intel_sriov
+            or (intel_sriov and grub.read_bytes() != INTEL_INPUT.read_bytes())):
+        raise ValueError('Staged PCI boot policy differs from the prepared image')
+    # Never run a modified overlay or package as root after preparation.
+    verify_payload(path)
+    return path
+
+
+def verify_payload(build):
+    data = json.loads(INPUTS.read_text())
+    kernel = data['kernel']
+    packages = build/'config/packages.chroot'
+    deb = packages/Path(kernel['path']).name
+    if deb.is_symlink() or set(packages.glob('*.deb')) != {deb} or sha(deb) != kernel['sha256']:
+        raise ValueError('Staged kernel package changed')
+    for profile in tuned_profiles():
+        target = build/'config/includes.chroot/etc/tuned/profiles'/profile.parent.name/'tuned.conf'
+        if target.is_symlink() or target.read_bytes() != profile.read_bytes():
+            raise ValueError('Staged TuneD profile changed')
+    listed = (ROOT/'packages/image-files.txt').read_text().splitlines()
+    for folder in ('config/includes.binary', 'config/includes.installer', 'config/includes.chroot'):
+        for path in (build/folder).rglob('*'):
+            if path.is_symlink():
+                raise ValueError('Unexpected symlink in staged overlay')
+            if not path.is_dir() and str(path.relative_to(build)) not in listed and path not in {
+                build/INSTALLER/'eonox-banner', build/'config/includes.chroot'/INTEL_GRUB,
+                build/'config/includes.chroot/usr/share/eonox/build-inputs.json',
+                *(build/'config/includes.chroot/etc/tuned/profiles'/p.parent.name/'tuned.conf'
+                  for p in tuned_profiles())
+            }:
+                raise ValueError('Unexpected staged overlay input: ' + path.name)
+    for name in listed:
+        if Path(name) == MENU:
+            continue  # Validated against the selected boot policy by build_path.
+        staged = build/name
+        if staged.resolve() != staged or sha(staged) != sha(ROOT/'image'/name):
+            raise ValueError('Staged recipe input changed: ' + name)
+
+
+def ensure_unstarted(path):
+    if (path/'build-started.json').exists() or (path/'.build/bootstrap').exists():
+        raise ValueError('Build tree already used; prepare a fresh directory with cached downloads')
+
+
+def build(value, inner=False):
+    if os.geteuid() != 0:
+        raise ValueError('Build needs root for the disposable chroot; use sudo')
+    path = build_path(value)
+    if not inner:
+        # Mount propagation cannot expose chroot mounts to the workstation.
+        run(['systemd-inhibit', '--what=sleep:idle', '--who=eonox builder',
+             '--why=Image assembly', 'unshare', '--mount', '--pid', '--fork',
+             '--mount-proc', '--propagation', 'private', sys.executable,
+             Path(__file__).resolve(), '_build', path])
+        return
+    if (path/'build-complete.json').exists():
+        raise ValueError('Build already completed; inspect/reuse its artifact')
+    ensure_unstarted(path)
+    # The caller may protect private receipts with umask 077. Generated OS
+    # directories need normal traversal permissions for unprivileged services.
+    os.umask(0o022)
+    start = time.monotonic()
+    (path/'build-started.json').write_text(json.dumps({
+        'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})+'\n')
+    env = dict(os.environ, DEBIAN_FRONTEND='noninteractive')
+    with (path/'build.log').open('a') as log:
+        run(['lb', 'build'], cwd=path, env=env, stdout=log, stderr=subprocess.STDOUT)
+    images = list(path.glob('*.hybrid.iso'))
+    if len(images) != 1:
+        raise ValueError('Expected exactly one hybrid ISO: ' + str(images))
+    dest = ROOT/'dist'/path.name
+    dest.mkdir(parents=True, exist_ok=False)
+    image = dest/'eonox-base-trixie-amd64.iso'
+    shutil.copy2(images[0], image)
+    for p in path.glob('*.packages'):
+        shutil.copy2(p, dest/p.name)
+    shutil.copy2(path/'build-inputs.json', dest/'build-inputs.json')
+    checksum = sha(image)
+    (dest/'SHA256SUMS').write_text(checksum+'  '+image.name+'\n')
+    receipt = {'iso': str(image), 'sha256': checksum,
+               'intel_sriov': json.loads((path/'build-inputs.json').read_text())['intel_sriov'],
+               'seconds': round(time.monotonic()-start, 2),
+               'eonoxd_in_live_root': False,
+               'installer_payload': (path/'config/includes.binary/eonox/eonoxd.deb').is_file()}
+    (path/'build-complete.json').write_text(json.dumps(receipt, indent=2)+'\n')
+    if 'SUDO_UID' in os.environ and 'SUDO_GID' in os.environ:
+        uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
+        for exported in [dest, *dest.iterdir()]:
+            os.chown(exported, uid, gid)
+    print(json.dumps(receipt, indent=2), flush=True)
+
+
+def check_acs_menus(bios, uefi, selector, intel_sriov=False):
+    """The RT entry alone enables the portable override on both media paths."""
+    for name, menu, rt, installer in [
+            ('BIOS', bios, 'initrd=/live/initrd1.img', 'initrd=/install/initrd.gz'),
+            ('UEFI', uefi, '/live/vmlinuz1', '/install/vmlinuz')]:
+        lines = [line.split() for line in menu.splitlines()
+                 if line.strip().startswith(('append ', 'linux '))]
+        if len(lines) != 3 or any(sum(token in line for line in lines) != 1
+                                  for token in (rt, installer)):
+            raise ValueError('Missing or ambiguous '+name+' boot entries')
+        for line in lines:
+            flags = [arg for arg in line if arg.startswith('pcie_acs_override=')]
+            expected = ['pcie_acs_override='+selector] if selector and rt in line else []
+            if flags != expected:
+                raise ValueError('Incorrect ACS override in '+name+' boot menu')
+            pci = [arg for arg in line if arg.startswith(('intel_iommu=', 'pci='))]
+            wanted = []
+            if intel_sriov and rt in line:
+                wanted = list(INTEL_ARGS)
+            elif intel_sriov and installer in line:
+                wanted = ['pci=assign-busses']
+                if '---' not in line or wanted[0] not in line[:line.index('---')]:
+                    raise ValueError('Incorrect PCI arguments in '+name+' installer')
+            if pci != wanted:
+                raise ValueError('Incorrect PCI arguments in '+name+' boot menu')
+
+
+def check_installer(initrd, issue):
+    archive = gzip.decompress(initrd.read_bytes())
+
+    def extract(name):
+        return subprocess.check_output(
+            ['cpio', '--extract', '--to-stdout', '--quiet', name, './'+name],
+            input=archive, stderr=subprocess.DEVNULL).decode()
+
+    if issue != (ROOT/'image'/ISSUE).read_text() or extract('eonox-banner') != issue:
+        raise ValueError('Installer and login must display the Eonox banner')
+    if extract(SPLASH) != (ROOT/'image'/INSTALLER/SPLASH).read_text():
+        raise ValueError('Eonox installer startup script missing or modified')
+    return extract('preseed.cfg')
+
+
+def inspect(value):
+    image = Path(value).resolve()
+    if not image.is_file() or not image.is_relative_to(ROOT/'dist'):
+        raise ValueError('Expected an ISO file under dist')
+    audit = image.parent/'inspection'
+    audit.mkdir(exist_ok=True)
+    squash = audit/'filesystem.squashfs'
+    if squash.exists():
+        squash.unlink()
+    run(['xorriso', '-osirrox', 'on', '-indev', image,
+         '-extract', '/live/filesystem.squashfs', squash],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def cat(name):
+        return output(['unsquashfs', '-cat', squash, name])
+    manifest = json.loads(cat('usr/share/eonox/build-inputs.json'))
+    kernel = manifest['inputs']['kernel']
+    selector = kernel.get('acs_boot_default')
+    intel_sriov = manifest.get('intel_sriov', False)
+    with tempfile.TemporaryDirectory(dir=audit) as work:
+        bios, uefi = Path(work)/'isolinux.cfg', Path(work)/'grub.cfg'
+        run(['xorriso', '-osirrox', 'on', '-indev', image,
+             '-extract', '/isolinux/isolinux.cfg', bios,
+             '-extract', '/boot/grub/grub.cfg', uefi],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        check_acs_menus(bios.read_text(), uefi.read_text(), selector, intel_sriov)
+    if selector and 'pcie_acs_override='+selector not in cat('etc/default/grub.d/60-eonox.cfg'):
+        raise ValueError('Installed GRUB ACS default missing')
+    # Read the final database, after live-build has removed build-only tools.
+    # The embedded hook-time list precedes that cleanup and is only diagnostic.
+    records = []
+    for stanza in cat('var/lib/dpkg/status').split('\n\n'):
+        fields = dict(line.split(': ', 1) for line in stanza.splitlines()
+                      if ': ' in line and not line.startswith((' ', '\t')))
+        if fields.get('Status') == 'install ok installed':
+            records.append('\t'.join(fields[key] for key in ('Package', 'Version', 'Architecture')))
+    packages = '\n'.join(sorted(records))+'\n'
+    names = {line.split('\t')[0].split(':')[0] for line in packages.splitlines()}
+    if {'eonoxd', 'virtmd', 'vmplatform'} & names:
+        raise ValueError('Application package present')
+    required = {kernel['package'], 'linux-image-amd64',
+                'libvirt-daemon-system', 'qemu-system-x86', 'systemd-timesyncd',
+                'tuned', 'rt-tests', 'htop', 'tcpdump', 'net-tools', 'ethtool', 'lsof', 'curl', 'jq',
+                'debconf-i18n', 'libtext-iconv-perl', 'e2fsprogs', 'eject',
+                'vim', 'openssh-server', 'grub2-common', 'grub-efi-amd64-bin', 'grub-pc-bin'}
+    if required - names:
+        raise ValueError('Missing required packages: ' + str(required-names))
+    if '\t'.join((kernel['package'], kernel['version'], manifest['inputs']['architecture'])) not in records:
+        raise ValueError('Installed RT kernel does not match the image input')
+    listing = output(['unsquashfs', '-ll', squash])
+    if (('squashfs-root/'+str(INTEL_GRUB) in listing) != intel_sriov
+            or intel_sriov and cat(str(INTEL_GRUB)) != INTEL_INPUT.read_text()):
+        raise ValueError('Installed Intel SR-IOV policy does not match image manifest')
+    (audit/'filesystem-list.txt').write_text(listing)
+    for directory in ('var/cache/apt', 'var/cache/apt/archives', 'var/lib/apt/lists'):
+        if not re.search(r'^drwxr-xr-x .* squashfs-root/'+re.escape(directory)+r'$', listing, re.M):
+            raise ValueError('APT fetcher cannot traverse image directory: '+directory)
+    if forbidden_image_paths(listing):
+        raise ValueError('Application or workstation-specific files present')
+    if '/etc/ssh/ssh_host_' in listing:
+        raise ValueError('Image must not contain generated SSH host keys')
+    if 'NAME="Eonox"' not in cat('etc/os-release').splitlines():
+        raise ValueError('Embedded OS identity differs from Eonox')
+    if cat('etc/hostname').strip() != 'eonox':
+        raise ValueError('Embedded hostname differs from eonox')
+    for profile in tuned_profiles():
+        if cat('etc/tuned/profiles/'+profile.parent.name+'/tuned.conf') != profile.read_text():
+            raise ValueError('Incorrect TuneD profile: ' + profile.parent.name)
+    for path, expected in [('active_profile', 'eonox-realtime'), ('profile_mode', 'manual'),
+                           ('recommend.d/00-eonox.conf', '[eonox-realtime]')]:
+        if cat('etc/tuned/'+path).strip() != expected:
+            raise ValueError('Incorrect TuneD selection: ' + path)
+    if '/multi-user.target.wants/tuned.service ->' not in listing:
+        raise ValueError('TuneD service is not enabled')
+    sources = cat('etc/apt/sources.list.d/eonox.sources')
+    for expected in ('trixie trixie-updates', 'trixie-security', 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg'):
+        if expected not in sources:
+            raise ValueError('Missing installed APT source policy: '+expected)
+    for item in ('irqbalance', 'cups', 'avahi-daemon', 'bluez'):
+        if item in names:
+            raise ValueError('Excluded daemon present: ' + item)
+    firmware = {name for name in names if name.startswith('firmware-')}
+    allowed_firmware = {'firmware-linux-free', 'firmware-misc-nonfree', 'firmware-realtek'}
+    if firmware - allowed_firmware:
+        raise ValueError('Unexpected firmware bundle: ' + str(sorted(firmware-allowed_firmware)))
+    for name in names:
+        if name in {'build-essential', 'gcc', 'g++', 'make', 'gdb', 'xserver-xorg',
+                    'gdm3', 'lightdm', 'sddm'} or name.startswith(('linux-headers-', 'task-')):
+            raise ValueError('Unexpected desktop/development package: ' + name)
+    boot = output(['xorriso', '-indev', image, '-report_el_torito', 'plain'],
+                  stderr=subprocess.STDOUT)
+    if 'UEFI' not in boot or 'BIOS' not in boot:
+        raise ValueError('Missing BIOS/UEFI El Torito entry')
+    (audit/'boot-layout.txt').write_text(boot)
+    area = output(['xorriso', '-indev', image, '-report_system_area', 'plain'],
+                  stderr=subprocess.STDOUT)
+    if 'MBR' not in area or 'isohybrid' not in area:
+        raise ValueError('Missing hybrid USB system area')
+    (audit/'system-area.txt').write_text(area)
+    initrd = audit/'installer-initrd.gz'
+    initrd.unlink(missing_ok=True)
+    run(['xorriso', '-osirrox', 'on', '-indev', image,
+         '-extract', '/install/initrd.gz', initrd],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    preseed = check_installer(initrd, cat('etc/issue'))
+    if 'd-i live-installer/enable boolean true' not in preseed:
+        raise ValueError('Missing live filesystem installer preseed')
+    for line in preseed.splitlines():
+        if line.startswith('d-i ') and any(x in line for x in ('partman/', 'partman-auto/', 'passwd/')):
+            raise ValueError('Unexpected automatic disk/account preseed')
+    (audit/'installer-preseed.cfg').write_text(preseed)
+    (image.parent/'packages.tsv').write_text(packages)
+    receipt = {'iso_sha256': sha(image), 'packages': len(names),
+               'rt_kernel_release': kernel['release'], 'acs_boot_default': selector,
+               'intel_sriov': intel_sriov,
+               'application_absent_from_live_root': True, 'bios_uefi_entries': True,
+               'hybrid_usb_system_area': True, 'interactive_disk_and_credentials': True,
+               'installer_and_login_banner': True,
+               'required_packages_present': sorted(required),
+               'tuned_recommended_profile': 'eonox-realtime',
+               'evidence_tier': 'static ISO inspection; boot/install not proved'}
+    (audit/'result.json').write_text(json.dumps(receipt, indent=2)+'\n')
+    print(json.dumps(receipt, indent=2))
+    return receipt
+
+
+def assemble(prepared):
+    # Keep package acquisition, preparation and inspection unprivileged.
+    run(['sudo', '--', sys.executable, Path(__file__).resolve(), 'build', prepared])
+    return ROOT/'dist'/prepared.name/'eonox-base-trixie-amd64.iso'
+
+
+def public_inspect(image):
+    path = Path(image).resolve()
+    if not path.is_file() or not path.is_relative_to(ROOT/'dist'):
+        raise ValueError('Expected an ISO file under dist')
+    files = output(['xorriso', '-indev', path, '-find', '/', '-name', 'eonoxd*.deb'],
+                   stderr=subprocess.DEVNULL)
+    if files.strip():
+        raise ValueError('Management package present on public media')
+    return inspect(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['preflight', 'prepare', 'build', '_build', 'inspect', 'iso'])
+    parser.add_argument('path', nargs='?')
+    parser.add_argument('--intel-sriov', action='store_true',
+                        help='prepare an Intel image with VT-d and PCI bus reassignment')
+    args = parser.parse_args()
+    if args.intel_sriov and args.action not in ('prepare', 'iso'):
+        parser.error('--intel-sriov is a prepare option')
+    if args.action in ('build', '_build', 'inspect') and not args.path:
+        parser.error('This command requires a path')
+    if args.action == 'iso':
+        image = assemble(prepare(args.intel_sriov))
+        public_inspect(image)
+        print('ISO=' + str(image))
+    elif args.action == 'preflight': preflight()
+    elif args.action == 'prepare': prepare(args.intel_sriov)
+    elif args.action in ('build', '_build'): build(args.path, args.action == '_build')
+    elif args.action == 'inspect': public_inspect(args.path)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, subprocess.CalledProcessError, OSError) as error:
+        print('ERROR:', error, file=sys.stderr)
+        sys.exit(1)

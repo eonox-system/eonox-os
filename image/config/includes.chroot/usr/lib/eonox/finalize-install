@@ -1,0 +1,87 @@
+#!/bin/sh
+# Called by Debian Installer inside the target, after its bootloader work.
+set -eu
+target=${EONOX_OS_ROOT:-/}
+case "$target" in /*) ;; *) echo 'Expected an absolute image root' >&2; exit 1;; esac
+test -f "$target/usr/share/eonox/build-inputs.json" || {
+  echo 'Refusing to finalize a root without the eonox image marker' >&2; exit 1;
+}
+test ! -e "$target/var/lib/eonox/installation-finalized" || {
+  echo 'Installation already finalized; do not replay this installer step' >&2; exit 1;
+}
+in_root() {
+  if [ "$target" = / ]; then "$@"; else chroot "$target" "$@"; fi
+}
+
+# Keep only the image's signed Debian sources. Retain installer-generated files
+# privately for diagnosis, outside APT's active source directories.
+test -r "$target/usr/share/keyrings/debian-archive-keyring.gpg"
+install -d -m 700 "$target/var/lib/eonox/installer-sources"
+install -d -m 755 "$target/etc/apt/sources.list.d"
+for source in "$target/etc/apt/sources.list" "$target/etc/apt/sources.list.d/"*.list "$target/etc/apt/sources.list.d/"*.sources; do
+  test -f "$source" || continue
+  test "${source##*/}" != eonox.sources || continue
+  mv "$source" "$target/var/lib/eonox/installer-sources/${source##*/}"
+done
+cat > "$target/etc/apt/sources.list" <<'EOF'
+# Debian repositories are configured in sources.list.d/eonox.sources.
+EOF
+cat > "$target/etc/apt/sources.list.d/eonox.sources" <<'EOF'
+Types: deb
+URIs: https://deb.debian.org/debian
+Suites: trixie trixie-updates
+Components: main non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+
+Types: deb
+URIs: https://security.debian.org/debian-security
+Suites: trixie-security
+Components: main non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+chmod 644 "$target/etc/apt/sources.list" "$target/etc/apt/sources.list.d/eonox.sources"
+# Cached builder/installer directories can retain a restrictive umask. APT's
+# unprivileged fetcher must be able to traverse the parents of its private dirs.
+install -d -m 755 "$target/var/cache/apt" "$target/var/cache/apt/archives" "$target/var/lib/apt/lists"
+install -d -m 700 "$target/var/cache/apt/archives/partial" "$target/var/lib/apt/lists/partial"
+in_root chown _apt:root /var/cache/apt/archives/partial /var/lib/apt/lists/partial
+
+printf '%s\n' eonox > "$target/etc/hostname"
+awk '$1 != "127.0.1.1" { print } END { print "127.0.1.1\teonox" }' "$target/etc/hosts" > "$target/etc/hosts.eonox-new"
+chmod 644 "$target/etc/hosts.eonox-new"
+mv "$target/etc/hosts.eonox-new" "$target/etc/hosts"
+
+# Key generation runs once on each system's first boot, never in the ISO.
+for key in "$target/etc/ssh/ssh_host_"*_key "$target/etc/ssh/ssh_host_"*_key.pub; do
+  test ! -e "$key" || rm -f -- "$key"
+done
+systemctl --root "$target" enable ssh.service eonox-ssh-hostkeys.service
+
+in_root update-grub
+if in_root mountpoint -q /boot/efi; then
+  # Refresh binaries as well as handoff text: an old EFI partition may retain
+  # a binary with a search UUID embedded by an earlier installation.
+  in_root grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian --no-nvram
+  in_root grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram
+  uuid=$(in_root grub-probe --target=fs_uuid /boot/grub)
+  prefix=$(in_root grub-mkrelpath /boot/grub)
+  case "$uuid" in ''|*[!a-fA-F0-9-]*) echo 'Invalid target boot filesystem UUID' >&2; exit 1;; esac
+  printf '%s\n' "$prefix" | grep -Eq '^/[a-zA-Z0-9_./+-]+$' || {
+    echo 'Invalid target GRUB filesystem-relative path' >&2; exit 1;
+  }
+  for vendor in debian BOOT; do
+    directory="$target/boot/efi/EFI/$vendor"
+    install -d -m 755 "$directory"
+    temporary=$(mktemp "$directory/.grub.cfg.XXXXXX")
+    cat > "$temporary" <<EOF
+search --no-floppy --fs-uuid --set=root $uuid
+set prefix=(\$root)$prefix
+configfile \$prefix/grub.cfg
+EOF
+    chmod 644 "$temporary"
+    mv "$temporary" "$directory/grub.cfg"
+  done
+fi
+install -d -m 700 "$target/var/lib/eonox"
+printf '%s\n' 'Installer finalization completed' > "$target/var/lib/eonox/installation-finalized"
+sync

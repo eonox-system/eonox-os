@@ -1,0 +1,309 @@
+{
+  "openapi": "3.1.1",
+  "info": {
+    "title": "Eonox management API preview",
+    "version": "0.1.0-preview.1",
+    "description": "Selected response fields for four read-only operations on hosts running eonoxd. Additional fields may be present."
+  },
+  "servers": [
+    {
+      "url": "https://host.example.invalid",
+      "description": "Replace with the configured HTTPS address."
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Process liveness only",
+        "responses": {
+          "200": {
+            "description": "Process liveness only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "405": {
+            "description": "Method not allowed"
+          }
+        },
+        "security": []
+      }
+    },
+    "/api/v1/host": {
+      "get": {
+        "operationId": "getHostInventory",
+        "summary": "Host inventory with individual check results",
+        "responses": {
+          "200": {
+            "description": "Host inventory with individual check results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Inventory"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "405": {
+            "description": "Method not allowed"
+          },
+          "503": {
+            "description": "Service unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vm-runtimes": {
+      "get": {
+        "operationId": "getVMRuntimes",
+        "summary": "Saved runtime snapshot",
+        "responses": {
+          "200": {
+            "description": "Saved runtime snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReservationSnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "503": {
+            "description": "Service unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vm-runtimes/{runtimeID}/status": {
+      "get": {
+        "operationId": "getVMRuntimeStatus",
+        "summary": "Fresh runtime observation",
+        "responses": {
+          "200": {
+            "description": "Fresh runtime observation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "503": {
+            "description": "Service unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "runtimeID",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "Health": {
+        "type": "object",
+        "required": [
+          "service",
+          "status"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "enum": [
+              "backend",
+              "hostd"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "const": "alive"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Inventory": {
+        "type": "object",
+        "required": [
+          "observed_at",
+          "hostname",
+          "checks"
+        ],
+        "properties": {
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Check"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "Check": {
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "detail"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ReservationSnapshot": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "vm_runtimes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VMRuntime"
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "VMRuntime": {
+        "type": "object",
+        "required": [
+          "plan"
+        ],
+        "properties": {
+          "plan": {
+            "$ref": "#/components/schemas/ManagedRuntimePlan"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ManagedRuntimePlan": {
+        "type": "object",
+        "required": [
+          "runtime_id",
+          "vm_id"
+        ],
+        "properties": {
+          "runtime_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+          },
+          "vm_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+          }
+        },
+        "additionalProperties": true
+      },
+      "RuntimeStatus": {
+        "type": "object",
+        "required": [
+          "runtime_id",
+          "observed_at",
+          "observation"
+        ],
+        "properties": {
+          "runtime_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/ManagedRuntimeObservation"
+          }
+        },
+        "additionalProperties": true
+      },
+      "ManagedRuntimeObservation": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "absent",
+              "running",
+              "paused",
+              "unknown",
+              "stopped",
+              "suspended"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

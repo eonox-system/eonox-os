@@ -1,0 +1,49 @@
+--- a/drivers/pci/quirks.c
++++ b/drivers/pci/quirks.c
+@@ -290,6 +290,7 @@
+ fs_initcall_sync(pci_apply_final_quirks);
+ 
+ static bool acs_on_downstream;
++static int acs_bdf_domain = -1, acs_bdf_bus, acs_bdf_devfn;
+ static bool acs_on_multifunction;
+ 
+ #define NUM_ACS_IDS 16
+@@ -306,6 +307,18 @@
+ 		return -EINVAL;
+ 
+ 	while (*p) {
++        if (!strncmp(p, "bdf:", 4)) {
++            unsigned int domain, bus, slot, function;
++            if (sscanf(p + 4, "%x:%x:%x.%x", &domain, &bus, &slot, &function) == 4 &&
++                domain <= 0xffff && bus <= 0xff && slot <= 0x1f && function <= 7) {
++                acs_bdf_domain = domain;
++                acs_bdf_bus = bus;
++                acs_bdf_devfn = PCI_DEVFN(slot, function);
++            } else {
++                pr_warn("PCIe ACS invalid BDF selector\n");
++            }
++            goto next;
++        }
+ 		if (!strncmp(p, "downstream", 10))
+ 			acs_on_downstream = true;
+ 		if (!strncmp(p, "multifunction", 13))
+@@ -351,7 +364,7 @@
+ 			p++;
+ 	}
+ 
+-	if (acs_on_downstream || acs_on_multifunction || max_acs_id)
++	if (acs_on_downstream || acs_on_multifunction || max_acs_id || acs_bdf_domain >= 0)
+ 		pr_warn("Warning: PCIe ACS overrides enabled; This may allow non-IOMMU protected peer-to-peer DMA\n");
+ 
+ 	return 0;
+@@ -366,6 +379,10 @@
+ 	if (!pci_is_pcie(dev) ||
+ 		pci_find_ext_capability(dev, PCI_EXT_CAP_ID_ACS))
+ 			return -ENOTTY;
++
++    if (acs_bdf_domain >= 0 && pci_domain_nr(dev->bus) == acs_bdf_domain &&
++        dev->bus->number == acs_bdf_bus && dev->devfn == acs_bdf_devfn)
++        return 1;
+ 
+ 	for (i = 0; i < max_acs_id; i++)
+ 		if (acs_on_ids[i].vendor == dev->vendor &&

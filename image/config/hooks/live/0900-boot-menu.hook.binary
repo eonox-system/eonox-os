@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+# Working directory is the generated binary tree. Select exact kernel files:
+# live-build's generic amd64 glob also matches the custom RT kernel.
+rt=6.12.107-virtmos-rt-amd64
+standard=$(find live -maxdepth 1 -name 'vmlinuz-*-amd64' ! -name "vmlinuz-$rt" | sort -V | tail -n 1)
+test -n "$standard"
+version=${standard#live/vmlinuz-}
+link_kernel() { if [ ! "$1" -ef "$2" ]; then ln -f "$1" "$2"; fi; }
+link_kernel "live/vmlinuz-$rt" live/vmlinuz1
+link_kernel "live/initrd.img-$rt" live/initrd1.img
+link_kernel "$standard" live/vmlinuz2
+link_kernel "live/initrd.img-$version" live/initrd2.img
+# The binary helper has already removed its temporary syslinux package. Use the
+# declared host syslinux-common input for this text-menu module.
+cp /usr/lib/syslinux/modules/bios/menu.c32 isolinux/menu.c32
+test -s install/vmlinuz
+test -s install/initrd.gz
+cat > isolinux/isolinux.cfg <<'EOF'
+default menu.c32
+prompt 0
+timeout 100
+menu title EoNoX  /  Real-time virtualization  /  OS only
+label install
+  menu label Install Eonox OS (text, choose disk manually)
+  menu default
+  kernel /install/vmlinuz
+  append initrd=/install/initrd.gz priority=high ---
+label live-rt
+  menu label Live OS (RT/ACS kernel, no preset login)
+  kernel /live/vmlinuz1
+  append initrd=/live/initrd1.img boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo pcie_acs_override=downstream,multifunction
+label live-recovery
+  menu label Live OS (Debian recovery kernel, no preset login)
+  kernel /live/vmlinuz2
+  append initrd=/live/initrd2.img boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo
+EOF
+cat > boot/grub/grub.cfg <<'EOF'
+set default=0
+set timeout=10
+menuentry 'Install Eonox OS (text, choose disk manually)' {
+  linux /install/vmlinuz priority=high ---
+  initrd /install/initrd.gz
+}
+menuentry 'Live OS (RT/ACS kernel, no preset login)' {
+  linux /live/vmlinuz1 boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo pcie_acs_override=downstream,multifunction
+  initrd /live/initrd1.img
+}
+menuentry 'Live OS (Debian recovery kernel, no preset login)' {
+  linux /live/vmlinuz2 boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo
+  initrd /live/initrd2.img
+}
+EOF
