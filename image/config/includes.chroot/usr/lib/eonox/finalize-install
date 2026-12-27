@@ -51,6 +51,17 @@ awk '$1 != "127.0.1.1" { print } END { print "127.0.1.1\teonox" }' "$target/etc/
 chmod 644 "$target/etc/hosts.eonox-new"
 mv "$target/etc/hosts.eonox-new" "$target/etc/hosts"
 
+# Omit Debian's --noclear so an idle console replaces the old banner on
+# agetty reload. Apply only at installation to preserve live autologin.
+getty_dir="$target/etc/systemd/system/getty@.service.d"
+install -d -m 755 "$getty_dir"
+cat > "$getty_dir/20-eonox-banner.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-- \\u' --noreset - ${TERM}
+EOF
+chmod 644 "$getty_dir/20-eonox-banner.conf"
+
 # Key generation runs once on each system's first boot, never in the ISO.
 for key in "$target/etc/ssh/ssh_host_"*_key "$target/etc/ssh/ssh_host_"*_key.pub; do
   test ! -e "$key" || rm -f -- "$key"
