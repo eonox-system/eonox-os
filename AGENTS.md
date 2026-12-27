@@ -14,8 +14,11 @@ root, branch, status and index before changing files. Preserve unrelated work.
   Distinguish preparation, ISO inspection, VM installation and physical tests.
   Use disposable fixtures. Obtain specific approval before a privileged build,
   modifying a host, writing media, deploying, rebooting or changing VM state.
-- Require explicit owner approval for each commit. Show the proposed paths,
-  message and test results first. Never import development history, amend,
-  push, tag, publish or change visibility without separate approval. Inspect
-  paths, contents, staged blobs, identities and commit text before committing.
+- For each requested change, create a fresh local task branch before editing.
+  Stage only reviewed task changes with `git add -- <paths>` and commit
+  locally without asking again. Verify status and report the branch, commit
+  ID and checks. Never push to a remote. The owner handles pushes.
+- Never import development history, amend, tag, publish or change visibility
+  without separate approval. Before committing, inspect paths, contents,
+  staged blobs, identities and commit text.
   Stop on any prohibited content. Never bypass checks with force flags.
