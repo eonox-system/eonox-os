@@ -95,6 +95,7 @@ class ImageInputs(unittest.TestCase):
             deb.write_bytes(b'expected')
             inputs = root/'packages/inputs.json'
             inputs.write_text(json.dumps({'kernel': {'path': deb.name, 'sha256': image.sha(deb)}}))
+            (root/'build-inputs.json').write_text(json.dumps({'inputs': json.loads(inputs.read_text())}))
             with patch.object(image, 'INPUTS', inputs), patch.object(image, 'ROOT', root), \
                     patch.object(image, 'tuned_profiles', return_value=[]):
                 image.verify_payload(root)

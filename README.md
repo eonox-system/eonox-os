@@ -45,10 +45,11 @@ Measure host and guest latency separately under representative load.
 ## Build the ISO
 
 Use a dedicated Debian 13 amd64 builder with Debian mirror access and
-12 GiB free after kernel preparation. Install the [build tools](image/README.md)
-and supply the [RT kernel package](kernel/README.md) pinned in
-[packages/inputs.json](packages/inputs.json). The OS builds independently
-of the management application.
+12 GiB free after kernel preparation. Install the [image tools](image/README.md)
+and [kernel build dependencies](kernel/README.md). The OS builds independently
+of the management application. The first build downloads the pinned Debian
+sources, applies the RT and Eonox patches and builds the kernel package.
+Later builds can use the verified package for the same recipe.
 
 Run as an ordinary user from the repository root. Assembly and cleanup of
 root-owned build files use sudo.
@@ -65,6 +66,7 @@ Keep any image you need outside the generated directories.
 
 | Option | Purpose |
 | --- | --- |
+| `make kernel` | Build or verify the cached RT kernel alone. The ISO targets run this step automatically. |
 | `make iso-prepare` | Stage a fresh build without sudo or ISO assembly. |
 | `KERNEL_DEB=/absolute/path/to/kernel.deb` | Append to `make preflight`, `make iso-prepare` or `make iso` to use an external copy of the pinned package. |
 | `make iso INTEL_SRIOV=1` | Enable [Intel IOMMU and PCI bus reassignment](image/README.md#choose-the-pci-boot-settings). Network interface names may change. |

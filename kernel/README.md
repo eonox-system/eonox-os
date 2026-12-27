@@ -7,67 +7,63 @@ are used by the package list, initramfs hook, GRUB and inspection checks.
 Keep these identifiers consistent. The installed GRUB menu also includes
 a stock Debian recovery kernel.
 
-## Rebuild on Debian amd64
+## Build on Debian amd64
 
-Use a dedicated Debian 13 builder with Python 3, patch, dpkg-dev, xz-utils,
-build-essential, debhelper, bc, bison, flex, libelf-dev, libssl-dev, kmod, cpio,
-rsync and the Debian Linux build dependencies. Prepare inputs outside
-the checkout. Keep private signing material outside the checkout too.
-
-1. Obtain the two Debian inputs listed as `source_url` and `rt_patch_url`
-   in [source-provenance.json](source-provenance.json). Use signed Debian
-   archive metadata to verify the packages. If a mirror rotated them out,
-   use the corresponding version from the Debian snapshot archive.
-   Place `linux-source-6.12_6.12.107-1_all.deb` and
-   `linux_6.12.107-1.debian.tar.xz` in the same input directory.
-2. From the repository root, set `inputs` to that directory. Set `work`
-   to a **new** path outside this checkout. Run as an ordinary user.
+Run as an ordinary user from the OS repository root. Install Python 3,
+curl, ca-certificates, patch, dpkg-dev, xz-utils, build-essential,
+debhelper, fakeroot, bc, bison, flex, libelf-dev, libssl-dev, openssl,
+kmod, cpio, rsync and the Debian Linux build dependencies on your builder.
+Use a writable `TMPDIR` outside the repository with enough disk space for
+the extracted kernel, objects and packaging. The build removes its temporary
+tree, including the module signing key, when it exits.
 
 ```sh
-kernel/prepare.sh "$inputs" "$work"
-(
-  cd "$work/linux-source-6.12" || exit 1
-  export KBUILD_BUILD_USER=eonox KBUILD_BUILD_HOST=builder
-  export DEBFULLNAME="Eonox kernel builder" DEBEMAIL=builder@example.invalid
-  export KDEB_PKGVERSION=6.12.107-2+eonox1 KDEB_COMPRESS=xz
-  make olddefconfig &&
-  make prepare &&
-  test "$(make -s kernelrelease)" = 6.12.107-eonox-rt-amd64 &&
-  make run-command KBUILD_RUN_COMMAND=./scripts/package/mkdebian &&
-  dpkg-buildpackage --build=binary --no-pre-clean --unsigned-changes -j4 -aamd64
-)
+make kernel
 ```
 
-Run the packaging step from the shell so the Debian rules start with
-their own Make flags. Adjust `-j4` to fit the builder.
+This runs the same kernel stage as `make iso-prepare` and `make iso`.
+It never installs a kernel on the builder. Set `KERNEL_JOBS=8` to change
+the default of four parallel jobs. The final `KERNEL_PACKAGE=` line shows
+the selected package. The ISO targets find it automatically.
 
-The preparation script checks SHA-256 for both archives and all four local
-patches. It applies the Debian RT series except the local version suffix,
-then the ACS override, BDF selector, updated ACS implementation and managed
-IRQ changes in order. The config supplies the release suffix. Ten optional
-industrial PC watchdog, LED and battery module selections are omitted from
-the public baseline. Review the resolved configuration for your hardware.
-Keep the generated tree, module signing keys and build logs private.
+### Sources and patches
 
-3. Inspect the resulting package before use. From the repository root,
-   with `work` still set, run the following commands.
+On a cache miss the builder downloads the two HTTPS archives from
+[source-provenance.json](source-provenance.json) into
+`downloads/kernel/sources/`. It verifies their SHA-256 digests before
+unpacking them. For offline kernel builds, supply both files in a directory
+with `make kernel KERNEL_INPUTS=/absolute/path/to/inputs`. The directory
+is read-only to the builder. If the mirror rotates the files out, use
+the same versions from the Debian snapshot archive. Verify new pins against
+signed Debian metadata before updating the recipe.
 
-```sh
-deb=$(python3 -c 'import json; print(json.load(open("packages/inputs.json"))["kernel"]["path"])')
-pkg="$work/$(basename "$deb")"
-dpkg-deb -f "$pkg" Package Version Architecture
-sha256sum "$pkg"
-```
+- `linux-source-6.12_6.12.107-1_all.deb`
+- `linux_6.12.107-1.debian.tar.xz`
 
-Check the package name, version and architecture against the manifest.
-The pinned digest identifies a reference build. Local build metadata,
-configuration and fresh signing keys can change the digest. For a reviewed
-local rebuild, record the verified hash in `kernel.sha256` in your local
-`packages/inputs.json`. Keep the reference pin in version control unless
-deliberately updating the release. Never disable verification. Use
-`make preflight KERNEL_DEB="$pkg"` and `make iso KERNEL_DEB="$pkg"` to
-keep the reviewed input outside the checkout. Alternatively, place it
-at the ignored path with `install -Dm0644 "$pkg" "$deb"`.
+`kernel/prepare.sh` verifies the configuration and all four local patches.
+It applies the Debian RT series except its local version suffix, followed
+by the ACS override, BDF selector, updated ACS implementation and managed
+IRQ changes in order. The configuration supplies the Eonox suffix.
+The builder checks the resolved RT configuration and kernel release before
+running Debian packaging. Review the resolved configuration for your
+hardware. Ten optional industrial PC watchdog, LED and battery module
+selections are omitted from this baseline.
+
+### Package verification and cache
+
+The builder checks the package identity, boot image, RT configuration
+and module tree. It stores the image package and its digest together under
+`downloads/kernel/<recipe-sha256>/`. The cache key covers the source pins,
+patch and configuration pins, and build scripts. A changed recipe selects
+a new cache entry. If a checksum fails, investigate and remove only the
+affected cache entry before retrying. Keep the matching receipt and
+package for later verification of prepared images.
+
+Build metadata and signing keys can change a local package digest. Each
+image records the actual digest. The reference hash in
+[packages/inputs.json](../packages/inputs.json) stays unchanged. Supplying
+`KERNEL_DEB=/absolute/path/to/kernel.deb` explicitly selects that reference
+build and requires its exact digest, name, version and architecture.
 Continue with the [ISO recipe](../image/README.md).
 
 ## Managed interrupts

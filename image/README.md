@@ -9,10 +9,9 @@ The pinned builder is live-build `1:20250505+deb13u1`. Additional host tools:
 debootstrap, xorriso, squashfs-tools, dosfstools, mtools, cpio, isolinux,
 syslinux-common, grub-pc-bin, grub-efi-amd64-bin, util-linux and systemd-inhibit.
 Install builder tools separately; never run package installation on the host as
-part of an image recipe. The custom kernel `.deb` is supplied separately at
-the explicit path and hash in [packages/inputs.json](../packages/inputs.json).
-The [RT kernel documentation](../kernel/README.md) describes the included ACS
-patch, package rebuild and native grouping opt-out. The live RT menus
+part of an image recipe. The first stage builds the kernel from pinned
+sources or verifies its cached package. The [RT kernel documentation](../kernel/README.md)
+lists the build dependencies, patches and native grouping opt-out. The live RT menus
 and installed normal boot use `pcie_acs_override=downstream,multifunction`.
 The installer and live recovery entries omit this option. Use this
 compatibility default only with trusted workloads.
@@ -62,8 +61,10 @@ profiles retain their reviewed command lines.
 ## Make targets
 
 From the repository root on a dedicated builder, run `make test` to check
-the recipe and `make preflight` to check the builder and verified kernel.
-Use `make iso-prepare` for an unprivileged configuration check.
+the recipe and `make preflight` to check the builder, local inputs and
+any cached package without downloading or compiling. Use `make kernel`
+to run just the kernel stage. `make iso-prepare` runs the kernel stage
+and stages the image without sudo.
 Use `make iso` to start a fresh job, assemble and inspect a public
 OS-only ISO. Run Make as an ordinary user. The builder uses sudo for assembly
 and for old work trees that contain root-owned files.
@@ -111,7 +112,8 @@ Review additions before changing the list. Keep the two static profiles in
 Package and bootstrap downloads are reused through
 `downloads/live-build-cache-aptutils-v1/`. The bootstrap includes apt-utils
 to keep its version consistent with apt in the binary-stage helper chroot.
-The ISO recipe uses the prebuilt kernel.
+Kernel archives and verified packages are cached separately under
+`downloads/kernel/`. A failed kernel build stops image preparation.
 Generated build trees, caches and ISO files stay ignored. Each output directory
 contains the ISO, SHA256SUMS, input/recipe manifest and, after inspection, a
 package manifest and static audit receipt. Signed rolling Debian mirrors are

@@ -1,5 +1,7 @@
 {
   "source": "linux-source-6.12_6.12.107-1_all.deb",
+  "config": "configs/6.12.107-rt-acs.config",
+  "config_sha256": "16d373659384c529ad9462fc9b81bec460a348743aafcfa42ecc73716a02b229",
   "source_sha256": "775b9ef84d7fa7927ccebfec33fbbe9aeb2482ebf9a92c771aafd33fb6e2ee27",
   "rt_debian_tar_sha256": "d8c003ecac7c54f59c69dc61258f93d937dce90e70f53bb5a34dd58db13028ed",
   "release": "6.12.107-eonox-rt-amd64",

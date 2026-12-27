@@ -12,8 +12,6 @@ work=$(realpath -m -- "$2")
 case "$work/" in
     "$(dirname "$here")"/*) echo 'Choose a work directory outside the repository.' >&2; exit 2 ;;
 esac
-source_pkg=linux-source-6.12_6.12.107-1_all.deb
-rt=linux_6.12.107-1.debian.tar.xz
 patches=(acs_patch bdf_patch proxmox_style_patch managed_irq_patch)
 provenance=$here/source-provenance.json
 field() {
@@ -27,6 +25,10 @@ verify() {
         exit 1
     fi
 }
+source_pkg=$(field source)
+rt=$(basename -- "$(field rt_patch_url)")
+config="$here/$(field config)"
+verify config_sha256 "$config"
 verify source_sha256 "$inputs/$source_pkg"
 verify rt_debian_tar_sha256 "$inputs/$rt"
 series=()
@@ -41,13 +43,19 @@ dpkg-deb -x "$inputs/$source_pkg" package
 tar -xf package/usr/src/linux-source-6.12.tar.xz
 tar -xf "$inputs/$rt" debian/patches-rt
 cd linux-source-6.12
-while read -r name; do
+applied=0
+while read -r name || [[ -n "$name" ]]; do
     case "$name" in ''|'#'*|0043-Add-localversion-for-RT-release.patch) continue ;; esac
     patch --batch --forward --fuzz=0 -p1 < "../debian/patches-rt/$name"
+    ((applied+=1))
 done < ../debian/patches-rt/series
+if ((applied == 0)); then
+    echo 'Empty Debian RT patch series' >&2
+    exit 1
+fi
 for file in "${series[@]}"; do
     patch --batch --forward --fuzz=0 -p1 < "$file"
 done
-cp "$here/configs/6.12.107-rt-acs.config" .config
+cp "$config" .config
 grep -qx 'CONFIG_PREEMPT_RT=y' .config
 printf 'Kernel source ready in %s\n' "$PWD"

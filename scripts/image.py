@@ -9,6 +9,7 @@ import json
 import os
 import re
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -54,31 +55,84 @@ def forbidden_image_paths(listing):
     return bool(re.search(r'/(?:(?:eonoxd|virtmd|vmplatform)(?:-agent)?\.service|x710_noari\.ko(?:\.(?:xz|zst|gz))?)(?:\s|$)', listing))
 
 
-def inputs():
+def manifest_inputs():
     data = json.loads(INPUTS.read_text())
     if data.get('eonoxd_included') is not False:
         raise ValueError('This recipe supports only the OS-only milestone')
     kernel = data['kernel']
     if not re.fullmatch('[0-9a-f]{64}', kernel.get('sha256') or ''):
         raise ValueError('RT kernel needs a verified SHA-256 pin. See kernel/README.md.')
+    return data
+
+
+def verify_package(path, kernel, architecture):
+    for field, value in [('Package', kernel['package']), ('Version', kernel['version']),
+                         ('Architecture', architecture)]:
+        if output(['dpkg-deb', '-f', path, field]).strip() != value:
+            raise ValueError('Kernel ' + field + ' mismatch')
+
+
+def inputs():
+    data = manifest_inputs()
+    kernel = data['kernel']
     path = Path(os.environ.get('EONOX_KERNEL_DEB') or ROOT/kernel['path']).resolve()
     if not path.is_file():
         raise ValueError('Missing RT kernel package. See kernel/README.md or set KERNEL_DEB when running make.')
     if sha(path) != kernel['sha256']:
         raise ValueError('Kernel checksum mismatch: ' + str(path))
-    for field, value in [('Package', kernel['package']), ('Version', kernel['version']),
-                         ('Architecture', data['architecture'])]:
-        if output(['dpkg-deb', '-f', path, field]).strip() != value:
-            raise ValueError('Kernel ' + field + ' mismatch')
+    verify_package(path, kernel, data['architecture'])
     return data, path
+
+
+def kernel_recipe(data):
+    return runpy.run_path(str(ROOT/'kernel/build.py'))['KernelBuild'](ROOT, data)
+
+
+def resolve_kernel(*, check_only=False):
+    if os.environ.get('EONOX_KERNEL_DEB'):
+        return inputs()
+    if os.geteuid() == 0:
+        raise ValueError('Run the kernel builder as an ordinary user')
+    data = manifest_inputs()
+    if output(['dpkg', '--print-architecture']).strip() != data['architecture']:
+        raise ValueError('Native amd64 kernel builder required')
+    recipe = kernel_recipe(data)
+    if check_only:
+        cached = recipe.cached()
+        if cached is None:
+            recipe.prerequisites()
+            return data, None
+    else:
+        if recipe.cache.resolve() != recipe.cache:
+            raise ValueError('Unexpected kernel cache symlink')
+        recipe.cache.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with iso_lock(recipe.cache):
+            cached = recipe.cached() or recipe.build(verify_package)
+    package, record = cached
+    data['kernel'].update(record)
+    verify_package(package, data['kernel'], data['architecture'])
+    return data, package
+
+
+def expected_kernel(selected):
+    # A rebuild can have a new module signing key. Resolve its digest from
+    # the local recipe cache, never from an ISO or a staged manifest alone.
+    data = json.loads(INPUTS.read_text())
+    kernel = data['kernel']
+    if 'recipe_sha256' in selected and 'recipe_sha256' not in kernel:
+        cached = kernel_recipe(data).cached()
+        if cached is None:
+            raise ValueError('Missing kernel build receipt')
+        kernel.update(cached[1])
+    return kernel
 
 
 def builder_version():
     return output(['dpkg-query', '-W', '-f=${Version}', 'live-build']).strip()
 
 
-def preflight():
-    data, _ = inputs()
+def preflight(*, prepare_kernel=False):
+    data = manifest_inputs()
     missing = [x for x in TOOLS if not shutil.which(x)]
     free = shutil.disk_usage(ROOT).free
     errors = []
@@ -90,11 +144,15 @@ def preflight():
         errors.append('Native amd64 build host required')
     if shutil.which('lb') and builder_version() != data['live_build_version']:
         errors.append('live-build version differs from packages/inputs.json')
+    package = None
+    if not errors:
+        data, package = resolve_kernel(check_only=not prepare_kernel)
     print(json.dumps({'free_gib': round(free/1024**3, 2), 'missing': missing,
-                      'errors': errors, 'kernel_hash_verified': True,
+                      'errors': errors, 'kernel_hash_verified': package is not None,
                       'eonoxd_included': False}, indent=2))
     if errors:
         raise SystemExit(1)
+    return data, package
 
 
 def tuned_profiles():
@@ -228,8 +286,7 @@ def reset_iso(root, prefix, work_dir, manifest, *, keep=None):
 
 
 def prepare(intel_sriov=False, *, downloads=None):
-    preflight()
-    data, kernel = inputs()
+    data, kernel = preflight(prepare_kernel=True)
     active = ROOT/'build-active'
     active.mkdir(exist_ok=True)
     if active.is_symlink():
@@ -301,8 +358,10 @@ def build_path(value):
 
 
 def verify_payload(build):
-    data = json.loads(INPUTS.read_text())
-    kernel = data['kernel']
+    selected = json.loads((build/'build-inputs.json').read_text())['inputs']['kernel']
+    kernel = expected_kernel(selected)
+    if selected != kernel:
+        raise ValueError('Staged kernel identity changed')
     packages = build/'config/packages.chroot'
     deb = packages/Path(kernel['path']).name
     if deb.is_symlink() or set(packages.glob('*.deb')) != {deb} or sha(deb) != kernel['sha256']:
@@ -442,8 +501,8 @@ def check_installer(initrd, issue):
 
 
 def check_kernel_identity(kernel, grub):
-    expected = json.loads(INPUTS.read_text())['kernel']
-    if any(kernel.get(key) != expected[key] for key in ('package', 'release', 'version', 'sha256')):
+    expected = expected_kernel(kernel)
+    if kernel != expected:
         raise ValueError('ISO kernel differs from the selected RT kernel')
     default = 'GRUB_DEFAULT="gnulinux-'+expected['release']+'-advanced-${GRUB_DEVICE_UUID}"'
     if [line for line in grub.splitlines() if line.startswith('GRUB_DEFAULT=')] != [default]:
@@ -609,7 +668,7 @@ def public_iso(intel_sriov=False, prepared=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['preflight', 'prepare', 'build', '_assemble', '_build', 'inspect', 'iso'])
+    parser.add_argument('action', choices=['kernel', 'preflight', 'prepare', 'build', '_assemble', '_build', 'inspect', 'iso'])
     parser.add_argument('path', nargs='?')
     parser.add_argument('--intel-sriov', action='store_true',
                         help='prepare an Intel image with VT-d and PCI bus reassignment')
@@ -618,10 +677,13 @@ def main():
         parser.error('--intel-sriov is a prepare option')
     if args.action in ('build', '_assemble', '_build', 'inspect') and not args.path:
         parser.error('This command requires a path')
-    if args.action in ('iso', 'build', 'prepare') and os.geteuid() == 0:
+    if args.action in ('iso', 'build', 'prepare', 'kernel') and os.geteuid() == 0:
         parser.error('Run as an ordinary user. The builder invokes sudo when needed.')
     if args.action in ('iso', 'build'):
         public_iso(args.intel_sriov, args.path if args.action == 'build' else None)
+    elif args.action == 'kernel':
+        _, package = resolve_kernel()
+        print('KERNEL_PACKAGE=' + str(package))
     elif args.action == 'preflight': preflight()
     elif args.action in ('_assemble', '_build'): build(args.path, args.action == '_build')
     else:
