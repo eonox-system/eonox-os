@@ -50,7 +50,8 @@ and supply the [RT kernel package](kernel/README.md) pinned in
 [packages/inputs.json](packages/inputs.json). The OS builds independently
 of the management application.
 
-Run as an ordinary user from the repository root. Only assembly uses sudo.
+Run as an ordinary user from the repository root. Assembly and cleanup of
+root-owned build files use sudo.
 
 ```sh
 make test
@@ -58,7 +59,9 @@ make preflight
 make iso
 ```
 
-The final `ISO=` line points to the inspected image under `dist/base-*/`.
+The inspected image is always `dist/iso/eonox-base-trixie-amd64.iso`.
+Each `make iso` clears the previous export and old build jobs before starting.
+Keep any image you need outside the generated directories.
 
 | Option | Purpose |
 | --- | --- |

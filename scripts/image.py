@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Prepare/build/audit an OS-only image; never install it or access host disks."""
 import argparse
+from contextlib import contextmanager
+import fcntl
 import gzip
 import hashlib
 import json
@@ -159,7 +161,73 @@ def stage_image(build):
         dest.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
 
 
-def prepare(intel_sriov=False):
+@contextmanager
+def iso_lock(root):
+    # Lock the checkout itself so clearing generated directories cannot drop the lock.
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('Another ISO job is running in this checkout') from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def remove_job(path, *, work=False):
+    if path.resolve() != path or not path.is_dir():
+        raise ValueError(f'Unsafe ISO directory: {path}')
+    for line in Path('/proc/self/mountinfo').read_text(errors='surrogateescape').splitlines():
+        mount = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), line.split()[4])
+        if Path(mount).is_relative_to(path):
+            raise ValueError(f'Mounted filesystem in ISO directory: {path}')
+    try:
+        shutil.rmtree(path)
+    except PermissionError:
+        if not work:
+            raise
+        # live-build leaves root-owned chroots. Anchor removal in the validated
+        # parent and never follow a link or cross into a different filesystem.
+        # A partial rmtree may have removed the manifest before reaching the
+        # chroot. Keep the job identifiable if the user cancels sudo.
+        marker = path/'.iso-job'
+        if not marker.exists():
+            marker.touch(exist_ok=False)
+        run(['sudo', '--', '/usr/bin/rm', '-rf', '--one-file-system', '--preserve-root=all',
+             '--', path.name], cwd=path.parent)
+
+
+def reset_iso(root, prefix, work_dir, manifest, *, keep=None):
+    """Retire only our exports and generated jobs. Leave packages and caches alone."""
+    dist = root/'dist'
+    work = root/work_dir
+    for directory in (dist, work):
+        if directory.resolve() != directory:
+            raise ValueError(f'Unexpected ISO directory link: {directory}')
+        directory.mkdir(mode=0o700, exist_ok=True)
+    generated = re.compile(re.escape(prefix) + r'[a-z0-9_]{8}')
+    for directory in (dist, work):
+        for path in list(directory.iterdir()):
+            if path == keep:
+                continue
+            if directory == dist and path.name in ('iso', '.iso-pending'):
+                if path.is_symlink() or not path.is_dir():
+                    raise ValueError(f'Unsafe ISO directory: {path}')
+                if path.name == 'iso' and any(path.iterdir()) and (
+                        (path/manifest).is_symlink() or not (path/manifest).is_file()):
+                    raise ValueError(f'Unrecognized ISO output: {path}')
+                remove_job(path)
+            elif generated.fullmatch(path.name) and not path.is_symlink():
+                markers = [path/manifest]
+                if directory == work:
+                    markers.append(path/'.iso-job')
+                if any(m.is_file() and not m.is_symlink() for m in markers):
+                    remove_job(path, work=directory == work)
+    return dist/'iso'
+
+
+def prepare(intel_sriov=False, *, downloads=None):
     preflight()
     data, kernel = inputs()
     active = ROOT/'build-active'
@@ -167,13 +235,16 @@ def prepare(intel_sriov=False):
     if active.is_symlink():
         raise ValueError('Active build root must be a real directory')
     build = Path(tempfile.mkdtemp(prefix='base-', dir=active))
+    (build/'.iso-job').touch()
     stage_image(build)
     stage_boot_policy(build, intel_sriov)
     # Bootstrap cache identity changes when the minbase include set changes.
     # Keep apt-utils in the raw bootstrap: live-build's binary stage installs
     # tools with --no-upgrade and otherwise cannot pair security apt-utils with
     # an older cached apt. Signed payload updates still run normally.
-    cache = ROOT/'downloads/live-build-cache-aptutils-v1'
+    cache = (downloads or ROOT/'downloads')/'live-build-cache-aptutils-v1'
+    if cache.resolve() != cache:
+        raise ValueError('Unexpected cache directory link')
     cache.mkdir(parents=True, exist_ok=True)
     (build/'cache').symlink_to(cache)
     for p in (build/'auto').rglob('*'):
@@ -282,35 +353,38 @@ def build(value, inner=False):
     # The caller may protect private receipts with umask 077. Generated OS
     # directories need normal traversal permissions for unprivileged services.
     os.umask(0o022)
-    start = time.monotonic()
     (path/'build-started.json').write_text(json.dumps({
         'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})+'\n')
     env = dict(os.environ, DEBIAN_FRONTEND='noninteractive')
     with (path/'build.log').open('a') as log:
         run(['lb', 'build'], cwd=path, env=env, stdout=log, stderr=subprocess.STDOUT)
+
+
+def assemble(path):
+    # Export and inspect as the invoking user, even for an interrupted build.
+    start = time.monotonic()
+    run(['sudo', '--', sys.executable, Path(__file__).resolve(), '_assemble', path])
     images = list(path.glob('*.hybrid.iso'))
-    if len(images) != 1:
-        raise ValueError('Expected exactly one hybrid ISO: ' + str(images))
-    dest = ROOT/'dist'/path.name
+    if len(images) != 1 or images[0].is_symlink() or not images[0].is_file():
+        raise ValueError('Expected exactly one regular hybrid ISO')
+    dest = ROOT/'dist/.iso-pending'
     dest.mkdir(parents=True, exist_ok=False)
     image = dest/'eonox-base-trixie-amd64.iso'
     shutil.copy2(images[0], image)
+    images[0].unlink()
     for p in path.glob('*.packages'):
         shutil.copy2(p, dest/p.name)
     shutil.copy2(path/'build-inputs.json', dest/'build-inputs.json')
     checksum = sha(image)
     (dest/'SHA256SUMS').write_text(checksum+'  '+image.name+'\n')
-    receipt = {'iso': str(image), 'sha256': checksum,
+    receipt = {'iso': image.name, 'sha256': checksum,
                'intel_sriov': json.loads((path/'build-inputs.json').read_text())['intel_sriov'],
                'seconds': round(time.monotonic()-start, 2),
                'eonoxd_in_live_root': False,
                'installer_payload': (path/'config/includes.binary/eonox/eonoxd.deb').is_file()}
     (path/'build-complete.json').write_text(json.dumps(receipt, indent=2)+'\n')
-    if 'SUDO_UID' in os.environ and 'SUDO_GID' in os.environ:
-        uid, gid = int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID'])
-        for exported in [dest, *dest.iterdir()]:
-            os.chown(exported, uid, gid)
     print(json.dumps(receipt, indent=2), flush=True)
+    return image
 
 
 def check_live_console(args, installer, firmware):
@@ -510,12 +584,6 @@ def inspect(value):
     return receipt
 
 
-def assemble(prepared):
-    # Keep package acquisition, preparation and inspection unprivileged.
-    run(['sudo', '--', sys.executable, Path(__file__).resolve(), 'build', prepared])
-    return ROOT/'dist'/prepared.name/'eonox-base-trixie-amd64.iso'
-
-
 def public_inspect(image):
     path = Path(image).resolve()
     if not path.is_file() or not path.is_relative_to(ROOT/'dist'):
@@ -527,25 +595,41 @@ def public_inspect(image):
     return inspect(path)
 
 
+def public_iso(intel_sriov=False, prepared=None):
+    with iso_lock(ROOT):
+        if prepared is not None:
+            prepared = build_path(prepared)
+            ensure_unstarted(prepared)
+        destination = reset_iso(ROOT, 'base-', 'build-active', 'build-inputs.json', keep=prepared)
+        image = assemble(prepared or prepare(intel_sriov))
+        public_inspect(image)
+        image.parent.rename(destination)
+        print('ISO=' + str(destination/image.name))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['preflight', 'prepare', 'build', '_build', 'inspect', 'iso'])
+    parser.add_argument('action', choices=['preflight', 'prepare', 'build', '_assemble', '_build', 'inspect', 'iso'])
     parser.add_argument('path', nargs='?')
     parser.add_argument('--intel-sriov', action='store_true',
                         help='prepare an Intel image with VT-d and PCI bus reassignment')
     args = parser.parse_args()
     if args.intel_sriov and args.action not in ('prepare', 'iso'):
         parser.error('--intel-sriov is a prepare option')
-    if args.action in ('build', '_build', 'inspect') and not args.path:
+    if args.action in ('build', '_assemble', '_build', 'inspect') and not args.path:
         parser.error('This command requires a path')
-    if args.action == 'iso':
-        image = assemble(prepare(args.intel_sriov))
-        public_inspect(image)
-        print('ISO=' + str(image))
+    if args.action in ('iso', 'build', 'prepare') and os.geteuid() == 0:
+        parser.error('Run as an ordinary user. The builder invokes sudo when needed.')
+    if args.action in ('iso', 'build'):
+        public_iso(args.intel_sriov, args.path if args.action == 'build' else None)
     elif args.action == 'preflight': preflight()
-    elif args.action == 'prepare': prepare(args.intel_sriov)
-    elif args.action in ('build', '_build'): build(args.path, args.action == '_build')
-    elif args.action == 'inspect': public_inspect(args.path)
+    elif args.action in ('_assemble', '_build'): build(args.path, args.action == '_build')
+    else:
+        with iso_lock(ROOT):
+            if args.action == 'prepare':
+                prepare(args.intel_sriov)
+            else:
+                public_inspect(args.path)
 
 
 if __name__ == '__main__':

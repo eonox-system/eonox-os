@@ -65,14 +65,15 @@ From the repository root on a dedicated builder, run `make test` to check
 the recipe and `make preflight` to check the builder and verified kernel.
 Use `make iso-prepare` for an unprivileged configuration check.
 Use `make iso` to start a fresh job, assemble and inspect a public
-OS-only ISO. Run Make as an ordinary user. Only assembly invokes sudo.
+OS-only ISO. Run Make as an ordinary user. The builder uses sudo for assembly
+and for old work trees that contain root-owned files.
 
 For an external package, set `KERNEL_DEB` on the Make command line.
 Its name, version, architecture and checksum must still match the
 manifest. Use `make iso INTEL_SRIOV=1` to enable the optional Intel policy.
-The final `ISO=` line gives the absolute path under `dist/`. Check
-`sha256sum -c SHA256SUMS` inside the export directory. To repeat the
-inspection, use `make inspect ISO=/absolute/path/under/dist/image.iso`.
+The final `ISO=` line points to `dist/iso/eonox-base-trixie-amd64.iso`. Check
+`sha256sum -c SHA256SUMS` inside `dist/iso/`. To repeat the inspection,
+use `make inspect ISO=dist/iso/eonox-base-trixie-amd64.iso`.
 This build is independent of the management application and rejects
 application packages on public media.
 
@@ -85,13 +86,20 @@ From the repository root, on a dedicated Debian amd64 builder with at least
 python3 scripts/image.py preflight
 python3 scripts/image.py prepare
 # Substitute the newly printed BUILD_DIRECTORY. Do not reuse a completed build.
-sudo python3 scripts/image.py build build-active/base-EXAMPLE
-python3 scripts/image.py inspect dist/base-EXAMPLE/eonox-base-trixie-amd64.iso
+python3 scripts/image.py build build-active/base-EXAMPLE
+python3 scripts/image.py inspect dist/iso/eonox-base-trixie-amd64.iso
 ```
 
+Each full build clears `dist/iso/`, previous generated `dist/base-*/` exports
+and obsolete jobs under `build-active/`. The manual `build` command keeps
+the selected unused preparation. Preparation alone leaves the export intact.
+Builds in the same checkout are mutually exclusive. Both boot policies use
+the same output path. A failed build leaves no replacement at that path.
+The builder renames the entire export into place after inspection succeeds.
+
 Preparation creates a fresh directory and stages the recipe with the
-verified custom kernel input. Root is needed only for assembly, in private
-mount/PID namespaces with sleep inhibition.
+verified custom kernel input. Assembly runs in private mount and PID
+namespaces with sleep inhibition.
 No host image installation or existing VM lifecycle action is performed. Read
 `build-active/base-EXAMPLE/build.log` while the build runs. Use a fresh build directory for each run.
 Do not rerun a failed build or reuse an installer target. The build directory
