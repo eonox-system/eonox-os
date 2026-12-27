@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+
+# Only the live medium runs this hook. useradd without a password creates
+# a locked account. The live-config getty generator handles local login.
+exec /usr/sbin/useradd --create-home --user-group --shell /bin/bash live

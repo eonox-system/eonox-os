@@ -1,4 +1,4 @@
-VirtMOS: confine managed IRQs and storage queues to housekeeping CPUs
+Eonox: confine managed IRQs and storage queues to housekeeping CPUs
 
 Linux 6.12.107 PREEMPT_RT adaptation of the v18 design by Aaron Tomlin
 and Daniel Wagner, "blk: honor isolcpus configuration" (2026-11-30).
@@ -304,19 +304,19 @@ diff --git a/kernel/irq/affinity.c b/kernel/irq/affinity.c
 +
 +/* Stable capability ABI for previewing a future managed_irq boot. */
 +#ifdef CONFIG_CPU_ISOLATION
-+static ssize_t virtmos_managed_irq_show(struct kobject *kobj,
++static ssize_t eonox_managed_irq_show(struct kobject *kobj,
 +				      struct kobj_attribute *attr, char *buf)
 +{
 +	return sysfs_emit(buf, "1\n");
 +}
 +
-+static struct kobj_attribute virtmos_managed_irq_attr = __ATTR_RO(virtmos_managed_irq);
++static struct kobj_attribute eonox_managed_irq_attr = __ATTR_RO(eonox_managed_irq);
 +
-+static int __init virtmos_irq_init(void)
++static int __init eonox_irq_init(void)
 +{
-+	return sysfs_create_file(kernel_kobj, &virtmos_managed_irq_attr.attr);
++	return sysfs_create_file(kernel_kobj, &eonox_managed_irq_attr.attr);
 +}
-+late_initcall(virtmos_irq_init);
++late_initcall(eonox_irq_init);
 +#endif
 +
 +static void irq_reserved_mask(struct cpumask *mask)

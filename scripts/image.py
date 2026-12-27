@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 INPUTS = ROOT / 'packages/inputs.json'
 MENU = Path('config/hooks/live/0900-boot-menu.hook.binary')
+LIVE_CONSOLE = Path('config/includes.binary/live/eonox-console')
 ISSUE = Path('config/includes.chroot/etc/issue')
 INSTALLER = Path('config/includes.installer')
 SPLASH = 'etc/rcS.d/S90eonox'
@@ -56,6 +57,8 @@ def inputs():
     if data.get('eonoxd_included') is not False:
         raise ValueError('This recipe supports only the OS-only milestone')
     kernel = data['kernel']
+    if not re.fullmatch('[0-9a-f]{64}', kernel.get('sha256') or ''):
+        raise ValueError('RT kernel needs a verified SHA-256 pin. See kernel/README.md.')
     path = Path(os.environ.get('EONOX_KERNEL_DEB') or ROOT/kernel['path']).resolve()
     if not path.is_file():
         raise ValueError('Missing RT kernel package. See kernel/README.md or set KERNEL_DEB when running make.')
@@ -310,8 +313,19 @@ def build(value, inner=False):
     print(json.dumps(receipt, indent=2), flush=True)
 
 
+def check_live_console(args, installer, firmware):
+    # live-config and the independent systemd getty generator must agree.
+    expected = [] if installer else [
+        'boot=live', 'components', 'live-config.nocomponents=user-setup,sudo',
+        'live-config.username=live', 'live-config.hooks=file:///run/live/medium/live/eonox-console']
+    keys = {'boot', 'components', 'nocomponents', 'username', 'hooks', 'noautologin', 'nottyautologin'}
+    actual = [arg for arg in args if arg.removeprefix('live-config.').split('=', 1)[0] in keys]
+    if actual != expected:
+        raise ValueError('Incorrect live console settings in '+firmware+' boot menu')
+
+
 def check_acs_menus(bios, uefi, selector, intel_sriov=False):
-    """The RT entry alone enables the portable override on both media paths."""
+    """Verify live console and PCI policy on both firmware paths."""
     for name, menu, rt, installer in [
             ('BIOS', bios, 'initrd=/live/initrd1.img', 'initrd=/install/initrd.gz'),
             ('UEFI', uefi, '/live/vmlinuz1', '/install/vmlinuz')]:
@@ -321,6 +335,7 @@ def check_acs_menus(bios, uefi, selector, intel_sriov=False):
                                   for token in (rt, installer)):
             raise ValueError('Missing or ambiguous '+name+' boot entries')
         for line in lines:
+            check_live_console(line, installer in line, name)
             flags = [arg for arg in line if arg.startswith('pcie_acs_override=')]
             expected = ['pcie_acs_override='+selector] if selector and rt in line else []
             if flags != expected:
@@ -352,6 +367,15 @@ def check_installer(initrd, issue):
     return extract('preseed.cfg')
 
 
+def check_kernel_identity(kernel, grub):
+    expected = json.loads(INPUTS.read_text())['kernel']
+    if any(kernel.get(key) != expected[key] for key in ('package', 'release', 'version', 'sha256')):
+        raise ValueError('ISO kernel differs from the selected RT kernel')
+    default = 'GRUB_DEFAULT="gnulinux-'+expected['release']+'-advanced-${GRUB_DEVICE_UUID}"'
+    if [line for line in grub.splitlines() if line.startswith('GRUB_DEFAULT=')] != [default]:
+        raise ValueError('Installed GRUB default does not select the RT kernel')
+
+
 def inspect(value):
     image = Path(value).resolve()
     if not image.is_file() or not image.is_relative_to(ROOT/'dist'):
@@ -372,12 +396,20 @@ def inspect(value):
     intel_sriov = manifest.get('intel_sriov', False)
     with tempfile.TemporaryDirectory(dir=audit) as work:
         bios, uefi = Path(work)/'isolinux.cfg', Path(work)/'grub.cfg'
+        console = Path(work)/'eonox-console'
         run(['xorriso', '-osirrox', 'on', '-indev', image,
              '-extract', '/isolinux/isolinux.cfg', bios,
+             '-extract', '/live/eonox-console', console,
              '-extract', '/boot/grub/grub.cfg', uefi],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if console.is_symlink() or console.read_bytes() != (ROOT/'image'/LIVE_CONSOLE).read_bytes():
+            raise ValueError('Live console hook differs from the recipe')
         check_acs_menus(bios.read_text(), uefi.read_text(), selector, intel_sriov)
-    if selector and 'pcie_acs_override='+selector not in cat('etc/default/grub.d/60-eonox.cfg'):
+    if any(line.startswith('live:') for line in cat('etc/passwd').splitlines()):
+        raise ValueError('Live console account must not be in the installed filesystem')
+    grub = cat('etc/default/grub.d/60-eonox.cfg')
+    check_kernel_identity(kernel, grub)
+    if selector and 'pcie_acs_override='+selector not in grub:
         raise ValueError('Installed GRUB ACS default missing')
     # Read the final database, after live-build has removed build-only tools.
     # The embedded hook-time list precedes that cleanup and is only diagnostic.
@@ -391,7 +423,8 @@ def inspect(value):
     names = {line.split('\t')[0].split(':')[0] for line in packages.splitlines()}
     if {'eonoxd', 'virtmd', 'vmplatform'} & names:
         raise ValueError('Application package present')
-    required = {kernel['package'], 'linux-image-amd64',
+    required = {kernel['package'], 'linux-image-amd64', 'live-config', 'live-config-systemd',
+                'passwd', 'bash',
                 'libvirt-daemon-system', 'qemu-system-x86', 'systemd-timesyncd',
                 'tuned', 'rt-tests', 'htop', 'tcpdump', 'net-tools', 'ethtool', 'lsof', 'curl', 'jq',
                 'debconf-i18n', 'libtext-iconv-perl', 'e2fsprogs', 'eject',

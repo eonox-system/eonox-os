@@ -16,7 +16,7 @@ lb config noauto \
   --debootstrap-options '--variant=minbase --include=apt-utils,ca-certificates' \
   --linux-packages linux-image --linux-flavours amd64 \
   --initramfs live-boot --initsystem systemd \
-  --bootappend-live 'boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo' \
+  --bootappend-live 'boot=live components hostname=eonox live-config.nocomponents=user-setup,sudo live-config.username=live live-config.hooks=file:///run/live/medium/live/eonox-console' \
   --bootappend-install 'priority=high' \
   --cache true --cache-packages true --cache-indices false \
   --cache-stages bootstrap --checksums sha256 \

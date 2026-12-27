@@ -1,6 +1,7 @@
 auto/config
 config/hooks/live/0500-base-policy.hook.chroot
 config/hooks/live/0900-boot-menu.hook.binary
+config/includes.binary/live/eonox-console
 config/includes.chroot/etc/apt/sources.list.d/eonox.sources
 config/includes.chroot/etc/default/grub.d/60-eonox.cfg
 config/includes.chroot/etc/hostname
@@ -11,6 +12,8 @@ config/includes.chroot/etc/systemd/journald.conf.d/eonox.conf
 config/includes.chroot/etc/systemd/system/eonox-ssh-hostkeys.service
 config/includes.chroot/etc/systemd/system/ssh.service.d/eonox-hostkeys.conf
 config/includes.chroot/usr/lib/eonox/finalize-install
+config/includes.chroot/usr/lib/systemd/system/run-live-medium.mount.d/eonox.conf
+config/includes.chroot/usr/lib/tuned/profiles/eonox-realtime/managed-irqs
 config/includes.installer/etc/rcS.d/S90eonox
 config/includes.installer/preseed.cfg
 config/package-lists/base.list.chroot

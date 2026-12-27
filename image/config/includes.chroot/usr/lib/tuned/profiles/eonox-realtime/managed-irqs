@@ -1,0 +1,11 @@
+#!/bin/sh
+# TuneD cannot write kernel-managed vectors. Discover current IRQ numbers
+# each time the profile loads. Leave writable IRQs under the normal policy.
+set -eu
+for flag in /sys/kernel/irq/[0-9]*/affinity_managed; do
+    [ -r "$flag" ] || continue
+    read -r managed < "$flag" || continue
+    [ "$managed" = 1 ] || continue
+    dir=${flag%/*}
+    printf ' !irq%s' "${dir##*/}"
+done

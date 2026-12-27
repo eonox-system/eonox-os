@@ -8,7 +8,8 @@ profiles and latency tools.
 
 Manage the base installation from the console or over SSH. The web
 interface and [management API](docs/api/README.md) require a separate
-application.
+application. With LAN HTTPS enabled, its default management URL is
+`https://<private-ip>:36669/`. The OS-only image has no web listener.
 
 ## Install on a host
 

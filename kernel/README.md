@@ -2,7 +2,7 @@
 
 The image requires the binary package identified in
 [packages/inputs.json](../packages/inputs.json). The release string
-`6.12.107-virtmos-rt-amd64` and package version `6.12.107-1+virtmos2`
+`6.12.107-eonox-rt-amd64` and package version `6.12.107-2+eonox1`
 are used by the package list, initramfs hook, GRUB and inspection checks.
 Keep these identifiers consistent. The installed GRUB menu also includes
 a stock Debian recovery kernel.
@@ -10,7 +10,7 @@ a stock Debian recovery kernel.
 ## Rebuild on Debian amd64
 
 Use a dedicated Debian 13 builder with Python 3, patch, dpkg-dev, xz-utils,
-build-essential, bc, bison, flex, libelf-dev, libssl-dev, kmod, cpio,
+build-essential, debhelper, bc, bison, flex, libelf-dev, libssl-dev, kmod, cpio,
 rsync and the Debian Linux build dependencies. Prepare inputs outside
 the checkout. Keep private signing material outside the checkout too.
 
@@ -27,12 +27,19 @@ the checkout. Keep private signing material outside the checkout too.
 kernel/prepare.sh "$inputs" "$work"
 (
   cd "$work/linux-source-6.12" || exit 1
+  export KBUILD_BUILD_USER=eonox KBUILD_BUILD_HOST=builder
+  export DEBFULLNAME="Eonox kernel builder" DEBEMAIL=builder@example.invalid
+  export KDEB_PKGVERSION=6.12.107-2+eonox1 KDEB_COMPRESS=xz
   make olddefconfig &&
   make prepare &&
-  make -j4 bindeb-pkg DPKG_FLAGS=-d \
-    KDEB_PKGVERSION=6.12.107-1+virtmos2 KDEB_COMPRESS=xz
+  test "$(make -s kernelrelease)" = 6.12.107-eonox-rt-amd64 &&
+  make run-command KBUILD_RUN_COMMAND=./scripts/package/mkdebian &&
+  dpkg-buildpackage --build=binary --no-pre-clean --unsigned-changes -j4 -aamd64
 )
 ```
+
+Run the packaging step from the shell so the Debian rules start with
+their own Make flags. Adjust `-j4` to fit the builder.
 
 The preparation script checks SHA-256 for both archives and all four local
 patches. It applies the Debian RT series except the local version suffix,
@@ -69,7 +76,7 @@ The [managed IRQ patch](patches/managed-irq-6.12.107.patch) adapts the
 upstream proposal linked in its header to this kernel. With a reviewed
 `isolcpus=managed_irq,domain,<guest CPUs>` policy it targets managed
 vectors at housekeeping CPUs and bounds storage queues to that pool.
-The kernel exposes `/sys/kernel/virtmos_managed_irq` and per-IRQ
+The kernel exposes `/sys/kernel/eonox_managed_irq` and per-IRQ
 `affinity_managed` attributes. Verify effective placement and latency
 on the target hardware. The ISO sets no fixed guest CPU pool.
 

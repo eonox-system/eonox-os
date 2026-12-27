@@ -5,11 +5,11 @@
   "live_build_version": "1:20250505+deb13u1",
   "eonoxd_included": false,
   "kernel": {
-    "path": "downloads/kernel/linux-image-6.12.107-virtmos-rt-amd64_6.12.107-1+virtmos2_amd64.deb",
-    "package": "linux-image-6.12.107-virtmos-rt-amd64",
-    "version": "6.12.107-1+virtmos2",
+    "path": "downloads/kernel/linux-image-6.12.107-eonox-rt-amd64_6.12.107-2+eonox1_amd64.deb",
+    "package": "linux-image-6.12.107-eonox-rt-amd64",
+    "version": "6.12.107-2+eonox1",
     "acs_boot_default": "downstream,multifunction",
-    "release": "6.12.107-virtmos-rt-amd64",
-    "sha256": "c5b3fba248ddb5e1e12bd525f4708d7adcc3e0b23b99f7a136e868cbb049f286"
+    "release": "6.12.107-eonox-rt-amd64",
+    "sha256": "313693e7d84d58b1346f37da4fc80614e47674c1ddad4e4b737850593c54510f"
   }
 }

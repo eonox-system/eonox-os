@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "https://host.example.invalid",
+      "url": "https://host.example.invalid:36669",
       "description": "Replace with the configured HTTPS address."
     }
   ],

@@ -17,7 +17,18 @@ and installed normal boot use `pcie_acs_override=downstream,multifunction`.
 The installer and live recovery entries omit this option. Use this
 compatibility default only with trusted workloads.
 
+The recommended TuneD profile reads the kernel's `affinity_managed`
+attributes at profile load time. It excludes kernel-managed interrupts
+from affinity writes. Verify the profile with `tuned-adm verify` and check
+effective interrupt placement separately before running RT workloads.
+
 ## Installer and login
+
+Both **Live OS** entries open a local shell automatically as `live`.
+The medium runs a live-config hook that creates this unprivileged user in
+the temporary live filesystem. Its password is locked and it has no sudo
+access. Anyone with console access can use the shell. The installer skips
+this hook and asks you to create your own account.
 
 The BIOS and UEFI install entries start the same text installer. It displays
 the EoNoX wordmark for two seconds before language selection. The installer
