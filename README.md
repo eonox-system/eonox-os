@@ -6,6 +6,9 @@ Eonox OS runs real-time virtual machines with QEMU/KVM and libvirt.
 It includes a PREEMPT_RT kernel, a Debian recovery kernel, two TuneD
 profiles and latency tools.
 
+See [how Eonox fits together](docs/composition.md) for diagrams of the
+ISO build and the installed virtualization host.
+
 Manage the base installation from the console or over SSH. The web
 interface and [management API](docs/api/README.md) require a separate
 application. With LAN HTTPS enabled, its default management URL is
