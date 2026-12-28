@@ -78,6 +78,20 @@ else:sys.exit('unexpected native command')
             self.assertEqual((root / 'var/lib/apt/lists').stat().st_mode & 0o777, 0o755)
             self.assertEqual((root / 'var/cache/apt/archives').stat().st_mode & 0o777, 0o755)
 
+    def test_installed_console_clears_previous_banner_on_reload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, env = self.fixture(Path(directory), '1111-2222')
+            self.invoke(env)
+            units = root / 'etc/systemd/system'
+            dropin = units / 'getty@.service.d/20-eonox-banner.conf'
+            # Keep Debian's login arguments and let agetty clear the virtual console.
+            self.assertEqual(dropin.read_text().splitlines(), [
+                '[Service]',
+                'ExecStart=',
+                r"ExecStart=-/sbin/agetty -o '-- \\u' --noreset - ${TERM}",
+            ])
+            self.assertFalse((units / 'serial-getty@.service.d').exists())
+
     def test_reused_efi_files_are_replaced_from_current_boot_filesystem(self):
         with tempfile.TemporaryDirectory() as directory:
             uuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
