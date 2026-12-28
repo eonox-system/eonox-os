@@ -149,7 +149,7 @@ def preflight(*, prepare_kernel=False):
         data, package = resolve_kernel(check_only=not prepare_kernel)
     print(json.dumps({'free_gib': round(free/1024**3, 2), 'missing': missing,
                       'errors': errors, 'kernel_hash_verified': package is not None,
-                      'eonoxd_included': False}, indent=2))
+                      'eonoxd_in_live_root': False}, indent=2))
     if errors:
         raise SystemExit(1)
     return data, package

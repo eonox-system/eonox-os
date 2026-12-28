@@ -19,8 +19,10 @@ flowchart TD
     stage --> assemble["Debian live-build<br/>lb build"]
     debian["Debian packages<br/>including the recovery kernel"] --> assemble
     assemble --> media["Hybrid BIOS and UEFI ISO<br/>Live filesystem and text installer"]
+    deb["Optional eonoxd.deb"] -. Installer payload only .-> assemble
     media --> inspect["Inspect packages, kernels,<br/>boot menus and installer"]
-    inspect -->|Pass| exportDir["dist/iso/<br/>OS image, checksum and manifests"]
+    inspect -->|Default| base["OS-only ISO"]
+    inspect -->|With verified payload| managed["Managed ISO"]
 ```
 
 1. **Resolve the RT kernel.** The [kernel builder](../kernel/README.md)
@@ -42,15 +44,22 @@ flowchart TD
    `linux-image-amd64`, so it can be newer than the pinned RT kernel.
    The builder compresses the live filesystem as SquashFS and adds the
    installer and [boot menus](../image/config/hooks/live/0900-boot-menu.hook.binary).
-4. **Inspect and export.** The OS builder checks the finished medium and
+4. **Inspect and export.** The default OS builder checks the finished medium and
    rejects any bundled management package. A successful build puts
    `eonox-base-trixie-amd64.iso`, `SHA256SUMS`, `build-inputs.json`,
    `packages.tsv` and `inspection/result.json` under `dist/iso/`.
    The inspector generates `packages.tsv` from the final live system's
    package database, including dependencies and installed versions.
 
+For a [managed ISO](../image/README.md#managed-installer), build the
+application package first. Pass it to `make iso EONOXD_DEB=...` in this
+repository. The OS builder stages a fresh recipe with the package on the
+medium and its checksum in the installer. Both variants use the same OS
+recipe. Neither takes an existing ISO as input. The managed installer
+adds the application to the target disk after OS finalization.
+
 > [!IMPORTANT]
-> A full `make iso` removes the previous export and old jobs **before**
+> A full `make iso` removes the selected variant's previous export and old jobs **before**
 > starting. It can reuse verified kernel inputs, Debian downloads and the
 > bootstrap cache. If the build fails, the export path stays empty.
 > See the [build instructions](../image/README.md#make-targets).

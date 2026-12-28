@@ -11,7 +11,8 @@ ISO build and the installed virtualization host.
 
 Manage the base installation from the console or over SSH. The web
 interface and [management API](docs/api/README.md) require a separate
-application. With LAN HTTPS enabled, its default management URL is
+application. The [managed installer](#include-the-management-application)
+can install it offline. With LAN HTTPS enabled, its default management URL is
 `https://<private-ip>:36669/`. The OS-only image has no web listener.
 
 ## Install on a host
@@ -47,6 +48,9 @@ Measure host and guest latency separately under representative load.
 
 ## Build the ISO
 
+Run the build in **eonox-os**. Plain `make iso` produces the OS-only
+image. To include management, [supply a local application package](#include-the-management-application).
+
 Use a dedicated Debian 13 amd64 builder with Debian mirror access and
 12 GiB free after kernel preparation. Install the [image tools](image/README.md)
 and [kernel build dependencies](kernel/README.md). The OS builds independently
@@ -63,8 +67,8 @@ make preflight
 make iso
 ```
 
-The inspected image is always `dist/iso/eonox-base-trixie-amd64.iso`.
-Each `make iso` clears the previous export and old build jobs before starting.
+The OS-only image is `dist/iso/eonox-base-trixie-amd64.iso`.
+Each `make iso` clears the selected variant's previous export and old build jobs before starting.
 Keep any image you need outside the generated directories.
 
 | Option | Purpose |
@@ -73,6 +77,21 @@ Keep any image you need outside the generated directories.
 | `make iso-prepare` | Stage a fresh build without sudo or ISO assembly. |
 | `KERNEL_DEB=/absolute/path/to/kernel.deb` | Append to `make preflight`, `make iso-prepare` or `make iso` to use an external copy of the pinned package. |
 | `make iso INTEL_SRIOV=1` | Enable [Intel IOMMU and PCI bus reassignment](image/README.md#choose-the-pci-boot-settings). Network interface names may change. |
+
+### Include the management application
+
+Build or obtain a trusted amd64 `eonoxd` Debian package first. From this
+repository, pass its exact path on the Make command line.
+
+```sh
+make iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
+```
+
+The same option works with `preflight` and `iso-prepare`. The builder
+reads the version from the package. It never searches for the latest
+package or compiles application code. The final `ISO=` line gives the
+path to `eonox-amd64.iso`. Keep that image and its manifests private.
+See [managed image outputs and installation](image/README.md#managed-installer).
 
 ## Contribute
 

@@ -1,0 +1,294 @@
+"""Exercise the optional installer with synthetic packages and disposable targets."""
+import gzip
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
+import managed as build
+from managed import image
+sys.path.pop(0)
+
+
+class Installer(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.os = image.ROOT
+        self.deb = self.root/'fixture.deb'
+        self.deb.write_bytes(b'isolated payload')
+        self.sha = image.sha(self.deb)
+
+    def test_refuse_cross_tree_links(self):
+        (self.root/'external').symlink_to(self.deb)
+        for name in ['external', '../outside', '/etc/hosts']:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                build.source(self.root, name)
+
+    def package(self, *, name='eonoxd', arch='amd64', mismatch=False):
+        root = self.root/'pkg'
+        (root/'DEBIAN').mkdir(parents=True, exist_ok=True)
+        (root/'DEBIAN/control').write_text(
+            f'Package: {name}\nVersion: 1.2-3~alpha\nArchitecture: {arch}\n'
+            'Maintainer: Test <test@example.invalid>\nDescription: fixture\n')
+        for path in ('usr/lib/eonoxd/eonoxd', 'usr/lib/eonoxd/hostd', 'etc/eonoxd/backend.env'):
+            (root/path).parent.mkdir(parents=True, exist_ok=True)
+            (root/path).write_text('fixture')
+            (root/path).chmod(0o755)
+        for profile in image.tuned_profiles():
+            target = root/'usr/lib/tuned/profiles'/profile.parent.name
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(profile, target/'tuned.conf')
+        helper = 'usr/lib/tuned/profiles/eonox-realtime/managed-irqs'
+        shutil.copy2(self.os/'image/config/includes.chroot'/helper, root/helper)
+        if mismatch:
+            (root/helper).write_text('different')
+        subprocess.run(['dpkg-deb', '--root-owner-group', '--build', root, self.deb],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    def test_validate_package_without_an_application_checkout(self):
+        for args, reason in [({'name': 'other'}, 'Package'), ({'arch': 'arm64'}, 'Architecture'),
+                             ({'mismatch': True}, 'TuneD')]:
+            self.package(**args)
+            with self.assertRaisesRegex(ValueError, reason):
+                build.check_package(self.deb)
+        self.package()
+        self.assertEqual(build.check_package(self.deb), ('1.2-3~alpha', image.sha(self.deb)))
+        link = self.root/'alias.deb'
+        link.symlink_to(self.deb)
+        for invalid in [self.root/'missing.deb', link, self.root]:
+            with self.assertRaises(ValueError):
+                build.check_package(invalid)
+
+    def test_failed_export_never_publishes_partial_installer(self):
+        destination = self.root/'iso'
+        with self.assertRaises(FileNotFoundError):
+            build.export_installer(self.deb, {}, {'iso_sha256': self.sha}, destination)
+        self.assertFalse(destination.exists())
+
+    def test_bad_kernel_stops_before_staging(self):
+        self.package()
+        with patch.object(image, 'resolve_kernel', side_effect=ValueError('bad kernel')), \
+                self.assertRaisesRegex(ValueError, 'bad kernel'):
+            build.prepare(self.root, self.deb, False)
+        self.assertFalse((self.root/'build').exists())
+
+    def stage(self, intel=True):
+        job = self.root/'job'
+        build.copy_recipe(job)
+        build.add_installer(job, self.deb, self.sha)
+        image = build.load_builder(job)
+        stage = self.root/'stage'
+        image.stage_image(stage)
+        image.stage_boot_policy(stage, intel)
+        return stage, image
+
+    def test_standard_menu_and_public_recipe_are_separate(self):
+        stage, builder = self.stage(False)
+        self.assertNotIn('intel_iommu=on', (stage/builder.MENU).read_text())
+        self.assertNotIn('OS only', (stage/builder.MENU).read_text())
+        public = self.root/'public'
+        image.stage_image(public)
+        self.assertFalse((public/build.PACKAGE).exists())
+        self.assertFalse((public/build.INSTALL).exists())
+        self.assertIn('OS only', (public/image.MENU).read_text())
+        self.assertNotIn(build.COMMAND, (public/image.INSTALLER/'preseed.cfg').read_text())
+
+    def test_offline_installer_only(self):
+        stage, image = self.stage()
+        self.assertEqual(image.sha(stage/build.PACKAGE), self.sha)
+        self.assertNotIn(b'@SHA256@', (stage/build.INSTALL).read_bytes())
+        self.assertFalse(list((stage/'config/includes.chroot').rglob('*.deb')))
+        self.assertFalse((self.os/'image'/build.PACKAGE).exists())
+        self.assertIn('intel_iommu=on', (stage/image.MENU).read_text())
+        self.assertNotIn('OS only', (stage/image.MENU).read_text())
+        self.assertEqual((stage/image.INSTALLER/'preseed.cfg').read_text().count(build.COMMAND), 1)
+        subprocess.run(['sh', '-n', stage/build.INSTALL], check=True)
+
+    def test_changed_package(self):
+        job = self.root/'job'
+        build.copy_recipe(job)
+        self.deb.write_bytes(b'wrong')
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            build.add_installer(job, self.deb, self.sha)
+
+    def test_late_command_checks_bytes_before_install(self):
+        stage, _ = self.stage()
+        # Run the reviewed shell logic against a private directory. Only the
+        # hash verification runs for real. No system installer is used.
+        target = self.root/'target'
+        (target/'usr/share/eonox').mkdir(parents=True)
+        (target/'usr/share/eonox/build-inputs.json').write_text('{}')
+        (target/'var/tmp').mkdir(parents=True)
+        (self.root/'nics/lan0/device').mkdir(parents=True)
+        (self.root/'nics/lan1/device').mkdir(parents=True)
+        conf = self.root/'confmodule'
+        conf.write_text("""db_get() {
+    case "$1" in
+        netcfg/choose_interface) RET=$NIC ;;
+        eonox/interface) RET=lan1 ;;
+        eonox/initial|eonox/confirm) RET=$(cat "$TEST_ROOT/input") ;;
+        *) exit 1 ;;
+    esac
+}
+db_x_loadtemplatefile() { grep -q '^Type: password' "$1"; }
+db_subst() { test "$3" = "lan0, lan1"; }
+db_fset() { :; }
+db_input() { test "$1" = critical; }
+db_go() { :; }
+db_set() { test -z "$2"; }
+""")
+        (self.root/'input').write_text(secrets.token_hex(16))
+        chroot = self.root/'chroot'
+        chroot.write_text("""#!/bin/sh
+set -eu
+test "$1" = "$TEST_ROOT/target"
+test "$2" = /usr/sbin/runuser
+test "$4" = eonoxd
+test "$7" = init-installer-admin
+cmp - "$TEST_ROOT/input"
+""")
+        chroot.chmod(0o755)
+        (self.root/'backend.env').write_text('EONOXD_BACKEND_ARGS=-listen 127.0.0.1 -fixture\n')
+        calls = self.root/'calls'
+        helper = self.root/'in-target'
+        helper.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = /bin/sh ] && [ "$#" = 5 ]; then
+    cd "$TEST_ROOT/target"
+    exec /bin/sh -ec "$3" verify ".$5"
+fi
+if [ "$1" = dpkg ] && [ "$2" = --install ]; then
+    mkdir -p "$TEST_ROOT/target/etc/eonoxd"
+    cp "$TEST_ROOT/backend.env" "$TEST_ROOT/target/etc/eonoxd/"
+fi
+echo "$1" >> "$TEST_ROOT/calls"
+""")
+        helper.chmod(0o755)
+        shell = (stage/build.INSTALL).read_text().replace('/target/', str(target)+'/')
+        shell = shell.replace('#/target}', '#'+str(target)+'}')
+        shell = shell.replace('/cdrom/', str(stage/'config/includes.binary')+'/')
+        shell = shell.replace('chroot /target ', 'chroot "$TEST_ROOT/target" ')
+        shell = shell.replace('/sys/class/net/', str(self.root/'nics')+'/')
+        shell = shell.replace('/usr/share/debconf/confmodule', str(conf))
+        def run(nic='lan1'):
+            return subprocess.run(['sh', '-ec', shell], capture_output=True,
+                                  env={'PATH': str(self.root)+':/usr/bin:/bin', 'TEST_ROOT': str(self.root), 'NIC': nic})
+        for nic in ('lo', '../lan1', 'missing', 'lan1 -bad'):
+            self.assertNotEqual(run(nic).returncode, 0)
+            self.assertFalse(calls.exists())
+        for selected, expected in [('auto', 'lan1'), ('lan0: test adapter', 'lan0'), ('lan1', 'lan1')]:
+            result = run(selected)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn((self.root/'input').read_bytes(), result.stdout+result.stderr)
+            env = target/'etc/eonoxd/backend.env'
+            self.assertIn('-management-interface '+expected+' ', env.read_text())
+            self.assertNotIn('-listen 127.0.0.1', env.read_text())
+            self.assertIn('AF_NETLINK', (target/'etc/systemd/system/eonoxd.service.d/management-interface.conf').read_text())
+            self.assertEqual(calls.read_text().splitlines()[:2], ['/usr/lib/eonox/finalize-install', 'dpkg'])
+            calls.unlink()
+            env.unlink()
+            env.parent.rmdir()
+        (stage/build.PACKAGE).write_bytes(b'tampered')
+        self.assertNotEqual(run().returncode, 0)
+        self.assertFalse(calls.exists())
+        self.assertEqual(list((target/'var/tmp').iterdir()), [])
+
+    @unittest.skipUnless(shutil.which('cpio') and shutil.which('xorriso'), 'requires ISO tools')
+    def test_payload_and_initrd_readback(self):
+        stage, image = self.stage()
+        iso = self.root/'fixture.iso'
+        subprocess.run(['xorriso', '-as', 'mkisofs', '-quiet', '-R', '-o', iso,
+                        stage/'config/includes.binary'], check=True, capture_output=True)
+        audit = self.root/'inspection'
+        audit.mkdir()
+        installer = stage/image.INSTALLER
+        archive = subprocess.check_output(['cpio', '--quiet', '-o', '-H', 'newc'],
+                                          cwd=installer, input=b'./eonox-install\n./preseed.cfg\n')
+        (audit/'installer-initrd.gz').write_bytes(gzip.compress(archive))
+        shutil.copyfile(installer/'preseed.cfg', audit/'installer-preseed.cfg')
+        build.verify_installer(iso, self.sha)
+        with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            build.verify_installer(iso, '0'*64)
+        (audit/'installer-preseed.cfg').write_text('')
+        with self.assertRaisesRegex(ValueError, 'late command'):
+            build.verify_installer(iso, self.sha)
+
+    def test_build_replaces_only_managed_output(self):
+        private = self.root/'eonoxd'
+        dest = private/'dist/iso'
+        dest.mkdir(parents=True)
+        self.deb = private/'dist/local.deb'
+        self.package()
+        cache = private/'build/downloads/keep.deb'
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b'cache')
+        public = self.root/'os/dist/iso/base.iso'
+        public.parent.mkdir(parents=True)
+        public.write_bytes(b'base')
+        with patch.object(image, 'ROOT', self.root/'os'):
+            self.assertEqual(build.installer_root(self.deb), private)
+            self.assertNotEqual(build.installer_root(self.root/'external.deb'), private)
+        self.enterContext(patch.object(build, 'installer_root', return_value=private))
+        inputs = image.manifest_inputs()
+        kernel = self.root/'kernel.deb'
+        kernel.write_bytes(b'local RT package')
+        inputs['kernel'].update(sha256=image.sha(kernel), recipe_sha256='1'*64)
+        self.enterContext(patch.object(image, 'resolve_kernel', return_value=(inputs, kernel)))
+        builder = self.enterContext(patch.object(build, 'load_builder')).return_value
+        builder.recipe_hash.return_value = '2'*64
+        iso = self.root/'test.iso'
+        builder.assemble.return_value = iso
+        (iso.parent/'packages.tsv').write_text('inventory')
+        check = self.enterContext(patch.object(build, 'verify_installer'))
+        for data in (b'first', b'second'):
+            iso.write_bytes(data)
+            builder.inspect.return_value = {'iso_sha256': image.sha(iso)}
+            build.compose(self.deb, False, assemble=True)
+            check.assert_called_with(iso, image.sha(self.deb))
+            job, = (private/'build').glob('iso-*')
+            self.assertEqual(json.loads((job/'packages/inputs.json').read_text()), inputs)
+            meta = json.loads((dest/'installer.json').read_text())
+            self.assertEqual(meta['package_sha256'], image.sha(self.deb))
+            self.assertEqual(meta['version'], '1.2-3~alpha')
+            self.assertEqual(meta['kernel_sha256'], image.sha(kernel))
+            final = dest/'eonox-amd64.iso'
+            self.assertEqual(final.read_bytes(), data)
+            self.assertEqual((dest/'SHA256SUMS').read_text(), image.sha(final)+'  '+final.name+'\n')
+            self.assertEqual((dest/'live-packages.tsv').read_text(), 'inventory')
+        build.compose(self.deb, True, assemble=False)
+        self.assertTrue(final.exists())
+        with image.iso_lock(private), self.assertRaisesRegex(ValueError, 'running'):
+            build.compose(self.deb, False, assemble=True)
+        self.assertTrue(final.exists())
+        check.side_effect = ValueError('rejected')
+        with self.assertRaisesRegex(ValueError, 'rejected'):
+            build.compose(self.deb, False, assemble=True)
+        self.assertFalse(dest.exists())
+        self.assertEqual(public.read_bytes(), b'base')
+        self.assertEqual(cache.read_bytes(), b'cache')
+        self.assertTrue(self.deb.is_file())
+
+    def test_make_requires_explicit_opt_in(self):
+        def command(*args, **env):
+            return subprocess.run(['make', '-n', 'iso', *args], cwd=self.os,
+                                  env={'PATH': os.environ['PATH'], **env},
+                                  text=True, capture_output=True)
+        self.assertIn('scripts/image.py iso', command().stdout)
+        explicit = command('EONOXD_DEB=local.deb', 'INTEL_SRIOV=1')
+        self.assertIn('scripts/managed.py iso --intel-sriov', explicit.stdout)
+        self.assertNotIn('scripts/image.py iso', explicit.stdout)
+        self.assertNotEqual(command(EONOXD_DEB='local.deb').returncode, 0)
+        with patch.object(sys, 'argv', ['managed.py', 'iso']), \
+                patch.dict(os.environ, EONOXD_DEB=''), patch.object(os, 'geteuid', return_value=1000), \
+                patch.object(sys, 'stderr'), patch.object(build, 'compose') as compose, self.assertRaises(SystemExit):
+            build.main()
+        compose.assert_not_called()

@@ -1,0 +1,100 @@
+#!/bin/sh
+# Debian Installer late command. Only run inside a fresh live-installer target.
+set -eu
+test -f /target/usr/share/eonox/build-inputs.json
+test ! -e /target/var/lib/eonox/installation-finalized
+test ! -e /target/etc/eonoxd
+test -f /cdrom/eonox/eonoxd.deb
+tmp=$(mktemp -d /target/var/tmp/eonox.XXXXXX)
+trap 'rm -f "$tmp/eonoxd.deb" "$tmp/questions"; rmdir "$tmp"' EXIT
+cp /cdrom/eonox/eonoxd.deb "$tmp/eonoxd.deb"
+target_pkg=${tmp#/target}/eonoxd.deb
+in-target /bin/sh -ec 'echo "@SHA256@  $1" | sha256sum -c -' verify "$target_pkg"
+# Use the NIC selected by Debian Installer. Never guess between adapters.
+. /usr/share/debconf/confmodule
+# Ask before finalizing the disk. Keep secrets out of preseed, argv and logs.
+cat > "$tmp/questions" <<'QUESTIONS'
+Template: eonox/interface
+Type: select
+Choices: ${ADAPTERS}
+Description: Management network interface:
+ Select the interface configured for the private management network.
+
+Template: eonox/initial
+Type: password
+Description: Temporary Eonox web password for admin:
+ Use 12 to 1024 printable ASCII characters. Choose a separate password.
+ You will change it at first sign-in.
+
+Template: eonox/confirm
+Type: password
+Description: Repeat the temporary Eonox web password:
+
+Template: eonox/retry
+Type: error
+Description: The two passwords must match and contain 12 to 1024 ASCII characters.
+QUESTIONS
+db_x_loadtemplatefile "$tmp/questions" eonox
+rm "$tmp/questions"
+db_get netcfg/choose_interface || RET=
+# The selection may include an adapter description after the name.
+nic=${RET%%:*}
+case "$nic" in
+    ''|auto)
+        choices=
+        for device in /sys/class/net/*; do
+            [ -e "$device/device" ] || continue
+            candidate=${device##*/}
+            case "$candidate" in *[!A-Za-z0-9_.-]*) continue ;; esac
+            choices="${choices:+$choices, }$candidate"
+        done
+        nic=$choices
+        case "$choices" in
+            *,*)
+                db_subst eonox/interface ADAPTERS "$choices"
+                db_input critical eonox/interface
+                db_go
+                db_get eonox/interface
+                nic=$RET ;;
+        esac ;;
+esac
+case "$nic" in ''|lo|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) exit 1 ;; esac
+test "${#nic}" -le 15
+test -d "/sys/class/net/$nic"
+
+ask_secret() {
+    db_fset "$1" seen false
+    db_input critical "$1"
+    db_go
+    db_get "$1"
+    secret=$RET
+    db_set "$1" ''
+}
+while :; do
+    ask_secret eonox/initial
+    first=$secret
+    ask_secret eonox/confirm
+    if [ "$first" = "$secret" ] && [ "${#first}" -ge 12 ] && [ "${#first}" -le 1024 ]; then
+        case "$first" in *[!\ -~]*) ;; *) break ;; esac
+    fi
+    db_fset eonox/retry seen false
+    db_input critical eonox/retry
+    db_go
+done
+in-target /usr/lib/eonox/finalize-install
+in-target dpkg --install "$target_pkg"
+in-target dpkg --verify eonoxd
+in-target /bin/sh -ec 'test -x /usr/lib/eonoxd/eonoxd && test -x /usr/lib/eonoxd/hostd'
+
+# Only the managed installer opts in. A missing verifier must never enable
+# the standalone package's shared first-login password on the LAN.
+printf '%s' "$first" | chroot /target /usr/sbin/runuser -u eonoxd -- /usr/lib/eonoxd/eonoxd init-installer-admin
+unset first secret
+env_file=/target/etc/eonoxd/backend.env
+grep -q '^EONOXD_BACKEND_ARGS=-listen 127\.0\.0\.1 ' "$env_file"
+sed -i "s/^EONOXD_BACKEND_ARGS=-listen 127\.0\.0\.1 /EONOXD_BACKEND_ARGS=-management-interface $nic /" "$env_file"
+grep -Fq "EONOXD_BACKEND_ARGS=-management-interface $nic " "$env_file"
+# Go enumerates addresses via routing netlink. Keep the existing capability set.
+dropin=/target/etc/systemd/system/eonoxd.service.d
+mkdir -p "$dropin"
+printf '%s\n' '[Service]' 'RestrictAddressFamilies=' 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK' > "$dropin/management-interface.conf"
