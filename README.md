@@ -89,8 +89,9 @@ make iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
 
 The same option works with `preflight` and `iso-prepare`. The builder
 reads the version from the package. It never searches for the latest
-package or compiles application code. The final `ISO=` line gives the
-path to `eonox-amd64.iso`. Keep that image and its manifests private.
+package or compiles application code. The complete image always goes to
+`dist/managed/eonox-amd64.iso`. Keep that image and its manifests private.
+Verify it with `(cd dist/managed && sha256sum -c SHA256SUMS)`.
 See [managed image outputs and installation](image/README.md#managed-installer).
 
 ## Contribute

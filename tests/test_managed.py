@@ -23,6 +23,9 @@ class Installer(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.os = image.ROOT
+        self.checkout = self.root/'eonox-os'
+        self.checkout.mkdir()
+        self.enterContext(patch.object(build, 'ROOT', self.checkout))
         self.deb = self.root/'fixture.deb'
         self.deb.write_bytes(b'isolated payload')
         self.sha = image.sha(self.deb)
@@ -69,7 +72,7 @@ class Installer(unittest.TestCase):
                 build.check_package(invalid)
 
     def test_failed_export_never_publishes_partial_installer(self):
-        destination = self.root/'iso'
+        destination = self.checkout/'managed'
         with self.assertRaises(FileNotFoundError):
             build.export_installer(self.deb, {}, {'iso_sha256': self.sha}, destination)
         self.assertFalse(destination.exists())
@@ -78,8 +81,8 @@ class Installer(unittest.TestCase):
         self.package()
         with patch.object(image, 'resolve_kernel', side_effect=ValueError('bad kernel')), \
                 self.assertRaisesRegex(ValueError, 'bad kernel'):
-            build.prepare(self.root, self.deb, False)
-        self.assertFalse((self.root/'build').exists())
+            build.prepare(self.deb, False)
+        self.assertFalse((self.checkout/'build').exists())
 
     def stage(self, intel=True):
         job = self.root/'job'
@@ -223,21 +226,22 @@ echo "$1" >> "$TEST_ROOT/calls"
             build.verify_installer(iso, self.sha)
 
     def test_build_replaces_only_managed_output(self):
-        private = self.root/'eonoxd'
-        dest = private/'dist/iso'
-        dest.mkdir(parents=True)
-        self.deb = private/'dist/local.deb'
+        dest = self.checkout/'dist/managed'
+        app_dist = self.root/'eonoxd/dist'
+        app_dist.mkdir(parents=True)
+        self.deb = app_dist/'local.deb'
         self.package()
-        cache = private/'build/downloads/keep.deb'
+        external = self.root/'external.deb'
+        shutil.copyfile(self.deb, external)
+        cache = self.checkout/'build/downloads/keep.deb'
         cache.parent.mkdir(parents=True)
         cache.write_bytes(b'cache')
-        public = self.root/'os/dist/iso/base.iso'
+        public = self.checkout/'dist/iso/base.iso'
         public.parent.mkdir(parents=True)
         public.write_bytes(b'base')
-        with patch.object(image, 'ROOT', self.root/'os'):
-            self.assertEqual(build.installer_root(self.deb), private)
-            self.assertNotEqual(build.installer_root(self.root/'external.deb'), private)
-        self.enterContext(patch.object(build, 'installer_root', return_value=private))
+        pending = self.checkout/'dist/.iso-pending'
+        pending.mkdir()
+        (self.checkout/'dist/.managed-pending').mkdir()
         inputs = image.manifest_inputs()
         kernel = self.root/'kernel.deb'
         kernel.write_bytes(b'local RT package')
@@ -249,12 +253,12 @@ echo "$1" >> "$TEST_ROOT/calls"
         builder.assemble.return_value = iso
         (iso.parent/'packages.tsv').write_text('inventory')
         check = self.enterContext(patch.object(build, 'verify_installer'))
-        for data in (b'first', b'second'):
+        for package, data in [(self.deb, b'first'), (external, b'second')]:
             iso.write_bytes(data)
             builder.inspect.return_value = {'iso_sha256': image.sha(iso)}
-            build.compose(self.deb, False, assemble=True)
+            build.compose(package, False, assemble=True)
             check.assert_called_with(iso, image.sha(self.deb))
-            job, = (private/'build').glob('iso-*')
+            job, = (self.checkout/'build').glob('managed-*')
             self.assertEqual(json.loads((job/'packages/inputs.json').read_text()), inputs)
             meta = json.loads((dest/'installer.json').read_text())
             self.assertEqual(meta['package_sha256'], image.sha(self.deb))
@@ -266,7 +270,7 @@ echo "$1" >> "$TEST_ROOT/calls"
             self.assertEqual((dest/'live-packages.tsv').read_text(), 'inventory')
         build.compose(self.deb, True, assemble=False)
         self.assertTrue(final.exists())
-        with image.iso_lock(private), self.assertRaisesRegex(ValueError, 'running'):
+        with image.iso_lock(self.checkout), self.assertRaisesRegex(ValueError, 'running'):
             build.compose(self.deb, False, assemble=True)
         self.assertTrue(final.exists())
         check.side_effect = ValueError('rejected')
@@ -275,7 +279,19 @@ echo "$1" >> "$TEST_ROOT/calls"
         self.assertFalse(dest.exists())
         self.assertEqual(public.read_bytes(), b'base')
         self.assertEqual(cache.read_bytes(), b'cache')
-        self.assertTrue(self.deb.is_file())
+        self.assertEqual(list(app_dist.iterdir()), [self.deb])
+        self.assertFalse((app_dist.parent/'build').exists())
+        self.assertTrue(pending.is_dir())
+        self.assertTrue(external.is_file())
+
+    def test_base_cleanup_preserves_managed_output(self):
+        for name in ['managed', '.managed-pending']:
+            (self.checkout/'dist'/name).mkdir(parents=True)
+        iso = self.checkout/'dist/managed/eonox-amd64.iso'
+        iso.write_bytes(b'managed')
+        image.reset_iso(self.checkout, 'base-', 'build-active', 'build-inputs.json')
+        self.assertEqual(iso.read_bytes(), b'managed')
+        self.assertTrue((self.checkout/'dist/.managed-pending').is_dir())
 
     def test_make_requires_explicit_opt_in(self):
         def command(*args, **env):

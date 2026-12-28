@@ -104,15 +104,15 @@ recipe as the base image. The package stays outside the live filesystem.
 The builder checks the finished media against the supplied package digest
 and the [installer script](../scripts/install-management) before export.
 
-| Package location | Complete ISO, relative to this repository |
-| --- | --- |
-| `../eonoxd/dist/` | `../eonoxd/dist/iso/eonox-amd64.iso` |
-| Any other directory | `.local/managed/dist/iso/eonox-amd64.iso` |
+The complete installer always goes to `dist/managed/eonox-amd64.iso`
+in this OS checkout, regardless of the package location. Each full managed
+build replaces `dist/managed/` and old `build/managed-*` jobs. It retains
+`build/downloads/`, the input package and the OS-only export in `dist/iso/`.
+The package directory is only an input. Keep the package outside generated
+job and export directories.
 
-Each managed build replaces the selected root's `dist/iso/` and old
-installer jobs under `build/`. It retains `build/downloads/` and standalone
-packages. The public export stays separate. Check `sha256sum -c SHA256SUMS`
-in the printed ISO directory. `installer.json` records the application
+Run `(cd dist/managed && sha256sum -c SHA256SUMS)` to check the ISO.
+The adjacent `installer.json` records the application
 version and digest. `live-packages.tsv` covers the base filesystem only.
 
 Choose **Install Eonox with management**, select the management interface

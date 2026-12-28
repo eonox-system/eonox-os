@@ -21,8 +21,8 @@ flowchart TD
     assemble --> media["Hybrid BIOS and UEFI ISO<br/>Live filesystem and text installer"]
     deb["Optional eonoxd.deb"] -. Installer payload only .-> assemble
     media --> inspect["Inspect packages, kernels,<br/>boot menus and installer"]
-    inspect -->|Default| base["OS-only ISO"]
-    inspect -->|With verified payload| managed["Managed ISO"]
+    inspect -->|Default| base["OS-only ISO<br/>dist/iso/"]
+    inspect -->|With verified payload| managed["Managed ISO<br/>dist/managed/"]
 ```
 
 1. **Resolve the RT kernel.** The [kernel builder](../kernel/README.md)
@@ -54,7 +54,8 @@ flowchart TD
 For a [managed ISO](../image/README.md#managed-installer), build the
 application package first. Pass it to `make iso EONOXD_DEB=...` in this
 repository. The OS builder stages a fresh recipe with the package on the
-medium and its checksum in the installer. Both variants use the same OS
+medium and its checksum in the installer. It exports the complete image
+to `dist/managed/eonox-amd64.iso`. Both variants use the same OS
 recipe. Neither takes an existing ISO as input. The managed installer
 adds the application to the target disk after OS finalization.
 

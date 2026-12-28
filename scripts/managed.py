@@ -14,6 +14,7 @@ import tempfile
 import image
 
 HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
 PACKAGE = 'config/includes.binary/eonox/eonoxd.deb'
 INSTALL = 'config/includes.installer/eonox-install'
 LATE = 'd-i preseed/late_command string '
@@ -160,22 +161,11 @@ def private_dir(path):
     return path
 
 
-def installer_root(package):
-    # Preserve the existing export, cleanup scope and package cache for the
-    # standard workspace. An arbitrary .deb never selects a cleanup directory.
-    sibling = image.ROOT.parent/'eonoxd'
-    if package.parent == sibling/'dist' and sibling.is_dir():
-        if sibling.resolve() != sibling:
-            raise ValueError('Unexpected installer root symlink')
-        return sibling
-    return private_dir(private_dir(image.ROOT/'.local')/'managed')
-
-
-def prepare(root, package, intel):
+def prepare(package, intel):
     version, digest = check_package(package)
     inputs, kernel = image.resolve_kernel()
-    work = private_dir(root/'build')
-    job = Path(tempfile.mkdtemp(prefix='iso-', dir=work))
+    work = private_dir(ROOT/'build')
+    job = Path(tempfile.mkdtemp(prefix='managed-', dir=work))
     (job/'.iso-job').touch()
     copy_recipe(job)
     # Pin this isolated job to the verified kernel, including a local rebuild's digest.
@@ -200,11 +190,10 @@ def prepare(root, package, intel):
 
 
 def compose(package, intel, *, assemble):
-    root = installer_root(package)
-    with image.iso_lock(root):
+    with image.iso_lock(ROOT):
         if assemble:
-            destination = image.reset_iso(root, 'iso-', 'build', 'installer.json')
-        builder, prepared, metadata = prepare(root, package, intel)
+            destination = image.reset_iso(ROOT, 'managed-', 'build', 'installer.json', export='managed')
+        builder, prepared, metadata = prepare(package, intel)
         if not assemble:
             print('Managed installer prepared. No ISO assembled.')
             return
@@ -215,7 +204,7 @@ def compose(package, intel, *, assemble):
 
 
 def export_installer(iso, metadata, receipt, destination):
-    pending = destination.parent/'.iso-pending'
+    pending = destination.with_name(f'.{destination.name}-pending')
     pending.mkdir(mode=0o700)
     name = 'eonox-amd64.iso'
     metadata['iso_sha256'] = receipt['iso_sha256']

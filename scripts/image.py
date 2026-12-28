@@ -256,7 +256,7 @@ def remove_job(path, *, work=False):
              '--', path.name], cwd=path.parent)
 
 
-def reset_iso(root, prefix, work_dir, manifest, *, keep=None):
+def reset_iso(root, prefix, work_dir, manifest, *, keep=None, export='iso'):
     """Retire only our exports and generated jobs. Leave packages and caches alone."""
     dist = root/'dist'
     work = root/work_dir
@@ -269,10 +269,10 @@ def reset_iso(root, prefix, work_dir, manifest, *, keep=None):
         for path in list(directory.iterdir()):
             if path == keep:
                 continue
-            if directory == dist and path.name in ('iso', '.iso-pending'):
+            if directory == dist and path.name in (export, f'.{export}-pending'):
                 if path.is_symlink() or not path.is_dir():
                     raise ValueError(f'Unsafe ISO directory: {path}')
-                if path.name == 'iso' and any(path.iterdir()) and (
+                if path.name == export and any(path.iterdir()) and (
                         (path/manifest).is_symlink() or not (path/manifest).is_file()):
                     raise ValueError(f'Unrecognized ISO output: {path}')
                 remove_job(path)
@@ -282,7 +282,7 @@ def reset_iso(root, prefix, work_dir, manifest, *, keep=None):
                     markers.append(path/'.iso-job')
                 if any(m.is_file() and not m.is_symlink() for m in markers):
                     remove_job(path, work=directory == work)
-    return dist/'iso'
+    return dist/export
 
 
 def prepare(intel_sriov=False, *, downloads=None):
