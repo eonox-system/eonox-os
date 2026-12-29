@@ -75,8 +75,9 @@ OS-only ISO. Run Make as an ordinary user. The builder uses sudo for assembly
 and for old work trees that contain root-owned files.
 
 For an external package, set `KERNEL_DEB` on the Make command line.
-Its name, version, architecture and checksum must still match the
-manifest. Use `make iso INTEL_SRIOV=1` to enable the optional Intel policy.
+Its name, version, architecture and checksum must match the
+[verified kernel](../kernel/README.md#package-verification-and-cache).
+Use `make iso INTEL_SRIOV=1` to enable the optional Intel policy.
 The final `ISO=` line points to `dist/iso/eonox-base-trixie-amd64.iso`. Check
 `sha256sum -c SHA256SUMS` inside `dist/iso/`. To repeat the inspection,
 use `make inspect ISO=dist/iso/eonox-base-trixie-amd64.iso`.

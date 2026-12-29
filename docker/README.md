@@ -49,8 +49,8 @@ scripts/docker-build iso
 Kernel compilation automatically uses all logical CPUs reported by `nproc`
 inside the container. Use `KERNEL_JOBS=4` to override the job count,
 `KERNEL_INPUTS=/path/to/archives` for offline kernel sources or
-`KERNEL_DEB=/path/to/reference.deb` to select the exact pinned reference
-package. Local kernel rebuilds are reused automatically from the recipe
+`KERNEL_DEB=/path/to/kernel.deb` for a copy matching the verified kernel
+digest. Local kernel rebuilds are reused automatically from the recipe
 cache. See the [kernel guide](../kernel/README.md). Add `INTEL_SRIOV=1`
 to `iso` or `iso-prepare` for the [optional PCI policy](../image/README.md#choose-the-pci-boot-settings).
 

@@ -1,4 +1,5 @@
 auto/config
+config/archives/eonox-kernel.pref.chroot
 config/hooks/live/0500-base-policy.hook.chroot
 config/hooks/live/0900-boot-menu.hook.binary
 config/includes.binary/live/eonox-console

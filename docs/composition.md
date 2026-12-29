@@ -13,11 +13,11 @@ the image by different paths.
 flowchart TD
     sources["Pinned Debian Linux sources<br/>RT series and four local patches"] --> build["Build with the Eonox RT config"]
     build --> rt["Verified RT kernel .deb"]
-    reuse["Matching cache entry<br/>or pinned external package"] --> rt
+    reuse["Matching cache entry<br/>or verified package copy"] --> rt
     rt --> stage["Stage a fresh job<br/>lb config"]
     recipe["Image files and boot policy<br/>Two TuneD profiles"] --> stage
     stage --> assemble["Debian live-build<br/>lb build"]
-    debian["Debian packages<br/>including the recovery kernel"] --> assemble
+    debian["Debian packages<br/>including the matching recovery kernel"] --> assemble
     assemble --> media["Hybrid BIOS and UEFI ISO<br/>Live filesystem and text installer"]
     deb["Optional eonoxd.deb"] -. Installer payload only .-> assemble
     media --> inspect["Inspect packages, kernels,<br/>boot menus and installer"]
@@ -30,7 +30,7 @@ flowchart TD
    archives, applies the Debian RT series, then applies the ACS override,
    BDF selector, updated ACS implementation and managed IRQ patches in order.
    It builds the kernel with the Eonox configuration. An explicit `KERNEL_DEB`
-   must match the [reference package](../packages/inputs.json) exactly.
+   must match the [verified package](../kernel/README.md#package-verification-and-cache) exactly.
 2. **Stage the recipe.** [The image builder](../scripts/image.py) copies the
    [listed image files](../packages/image-files.txt), the RT package and
    both [TuneD profiles](../tuned/) into a fresh job. It records the recipe
@@ -40,8 +40,9 @@ flowchart TD
    a minimal system from signed Debian repositories and the staged inputs.
    The [package list](../image/config/package-lists/base.list.chroot) requests
    QEMU, libvirt, OVMF for UEFI guests, TuneD, `rt-tests`, OpenSSH and both
-   kernels. The recovery kernel follows Debian updates through
-   `linux-image-amd64`, so it can be newer than the pinned RT kernel.
+   kernels. A build-only APT preference pins `linux-image-amd64` to the
+   Debian version used by the RT recipe. The inspector rejects missing,
+   mismatched or additional kernel packages.
    The builder compresses the live filesystem as SquashFS and adds the
    installer and [boot menus](../image/config/hooks/live/0900-boot-menu.hook.binary).
 4. **Inspect and export.** The default OS builder checks the finished medium and

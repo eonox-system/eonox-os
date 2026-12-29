@@ -45,7 +45,7 @@ tar -xf "$inputs/$rt" debian/patches-rt
 cd linux-source-6.12
 applied=0
 while read -r name || [[ -n "$name" ]]; do
-    case "$name" in ''|'#'*|0043-Add-localversion-for-RT-release.patch) continue ;; esac
+    case "$name" in ''|'#'*|*-Add-localversion-for-RT-release.patch) continue ;; esac
     patch --batch --forward --fuzz=0 -p1 < "../debian/patches-rt/$name"
     ((applied+=1))
 done < ../debian/patches-rt/series

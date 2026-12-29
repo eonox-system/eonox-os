@@ -39,6 +39,13 @@ class KernelBuild:
             raise ValueError('KERNEL_JOBS must be positive')
         manifest = self.here/'source-provenance.json'
         src = json.loads(manifest.read_text())
+        debian = self.kernel['debian_version']
+        upstream = debian.split('-', 1)[0]
+        if (self.release != f'{upstream}-eonox-rt-{self.arch}'
+                or not self.version.startswith(debian+'+eonox')
+                or src['source'] != f'linux-source-6.12_{debian}_all.deb'
+                or Path(src['rt_patch_url']).name != f'linux_{debian}.debian.tar.xz'):
+            raise ValueError('RT sources and recovery kernel must use the same Debian version')
         if (src['release'] != self.release or src['package_version'] != self.version
                 or self.kernel['package'] != 'linux-image-'+self.release
                 or self.name != f'linux-image-{self.release}_{self.version}_{self.arch}.deb'):

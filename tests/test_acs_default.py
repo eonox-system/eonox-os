@@ -108,14 +108,21 @@ class ACSDefault(unittest.TestCase):
             tree = Path(work)
             for name in ('live', 'boot/grub', 'isolinux', 'install'):
                 (tree/name).mkdir(parents=True)
-            for kernel in (self.kernel['release'], 'fixture-amd64'):
+            recovery = self.kernel['debian_version'].split('-', 1)[0] + '+deb13-amd64'
+            for kernel in (self.kernel['release'], '6.12.999+deb13-amd64'):
                 for prefix in ('vmlinuz-', 'initrd.img-'):
                     (tree/'live'/(prefix+kernel)).write_text(kernel)
             for name in ('vmlinuz', 'initrd.gz'):
                 (tree/'install'/name).write_text('installer')
+            hook = CONFIG/'hooks/live/0900-boot-menu.hook.binary'
+            self.assertNotEqual(subprocess.run(['sh', hook], cwd=tree).returncode, 0)
+            for prefix in ('vmlinuz-', 'initrd.img-'):
+                (tree/'live'/(prefix+recovery)).write_text(recovery)
             subprocess.run(['sh', CONFIG/'hooks/live/0900-boot-menu.hook.binary'],
                            cwd=tree, check=True)
             self.assertEqual((tree/'live/vmlinuz1').read_text(), self.kernel['release'])
+            self.assertEqual((tree/'live/vmlinuz2').read_text(), recovery)
+            self.assertEqual((tree/'live/initrd2.img').read_text(), recovery)
             bios = (tree/'isolinux/isolinux.cfg').read_text()
             uefi = (tree/'boot/grub/grub.cfg').read_text()
             labels = [line.strip().removeprefix('menu label ') for line in bios.splitlines()
