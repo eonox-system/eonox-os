@@ -94,7 +94,11 @@ def inputs():
 
 
 def kernel_recipe(data):
-    return runpy.run_path(str(ROOT/'kernel/build.py'))['KernelBuild'](ROOT, data)
+    recipe = runpy.run_path(str(ROOT/'kernel/build.py'))['KernelBuild'](ROOT, data)
+    # Parallelism is local to this invocation, independent of the cached recipe.
+    if not os.getenv('KERNEL_JOBS'):
+        recipe.jobs = int(output(['nproc']))
+    return recipe
 
 
 def resolve_kernel(*, check_only=False):

@@ -46,8 +46,9 @@ scripts/docker-build iso
 | `iso` | Export `dist/iso/eonox-base-trixie-amd64.iso` |
 | `iso EONOXD_DEB=...` | Export `dist/managed/eonox-amd64.iso` |
 
-Options are explicit command arguments. Use `KERNEL_JOBS=4` to set the
-parallelism, `KERNEL_INPUTS=/path/to/archives` for offline kernel sources or
+Kernel compilation automatically uses all logical CPUs reported by `nproc`
+inside the container. Use `KERNEL_JOBS=4` to override the job count,
+`KERNEL_INPUTS=/path/to/archives` for offline kernel sources or
 `KERNEL_DEB=/path/to/reference.deb` to select the exact pinned reference
 package. Local kernel rebuilds are reused automatically from the recipe
 cache. See the [kernel guide](../kernel/README.md). Add `INTEL_SRIOV=1`
