@@ -14,6 +14,8 @@ else
   update-initramfs -c -k "$rt"
 fi
 systemctl set-default multi-user.target
+# The manager drop-in separately disables the rapid-press forced reboot.
+systemctl mask ctrl-alt-del.target
 systemctl mask apt-daily.timer apt-daily-upgrade.timer fstrim.timer
 systemctl mask apt-daily.service apt-daily-upgrade.service
 # Debian selects a profile when TuneD is first configured. Set the appliance

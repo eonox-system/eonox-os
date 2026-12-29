@@ -9,6 +9,7 @@ config/includes.chroot/etc/hosts
 config/includes.chroot/etc/issue
 config/includes.chroot/etc/ssh/sshd_config.d/20-eonox.conf
 config/includes.chroot/etc/systemd/journald.conf.d/eonox.conf
+config/includes.chroot/etc/systemd/system.conf.d/80-eonox-console.conf
 config/includes.chroot/etc/systemd/system/eonox-ssh-hostkeys.service
 config/includes.chroot/etc/systemd/system/ssh.service.d/eonox-hostkeys.conf
 config/includes.chroot/usr/lib/eonox/finalize-install

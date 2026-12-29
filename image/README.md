@@ -29,6 +29,11 @@ the temporary live filesystem. Its password is locked and it has no sudo
 access. Anyone with console access can use the shell. The installer skips
 this hook and asks you to create your own account.
 
+On the live system and installed hosts, pressing Ctrl+Alt+Del at the
+console cannot reboot the server. The image masks `ctrl-alt-del.target`
+and sets `CtrlAltDelBurstAction=none` for repeated presses. Administrators
+can still use `systemctl reboot` for a planned restart.
+
 The BIOS and UEFI install entries start the same text installer. It displays
 the EoNoX wordmark for two seconds before language selection. The installer
 still asks for storage, networking and credentials. Edit

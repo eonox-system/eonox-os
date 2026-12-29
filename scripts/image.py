@@ -21,6 +21,7 @@ os.environ['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/b
 INPUTS = ROOT / 'packages/inputs.json'
 MENU = Path('config/hooks/live/0900-boot-menu.hook.binary')
 LIVE_CONSOLE = Path('config/includes.binary/live/eonox-console')
+CONSOLE_POLICY = 'etc/systemd/system.conf.d/80-eonox-console.conf'
 ISSUE = Path('config/includes.chroot/etc/issue')
 INSTALLER = Path('config/includes.installer')
 SPLASH = 'etc/rcS.d/S90eonox'
@@ -521,6 +522,14 @@ def check_kernel_identity(kernel, grub):
         raise ValueError('Installed GRUB default does not select the RT kernel')
 
 
+def check_console_reboot_policy(listing, policy):
+    mask = 'squashfs-root/etc/systemd/system/ctrl-alt-del.target -> /dev/null'
+    if not any(line.endswith(' ' + mask) for line in listing.splitlines()):
+        raise ValueError('Ctrl+Alt+Del target is not masked')
+    if policy != (ROOT/'image/config/includes.chroot'/CONSOLE_POLICY).read_text():
+        raise ValueError('Ctrl+Alt+Del burst policy differs from the recipe')
+
+
 def inspect(value):
     image = Path(value).resolve()
     if not image.is_file() or not image.is_relative_to(ROOT/'dist'):
@@ -579,6 +588,7 @@ def inspect(value):
     if '\t'.join((kernel['package'], kernel['version'], manifest['inputs']['architecture'])) not in records:
         raise ValueError('Installed RT kernel does not match the image input')
     listing = output(['unsquashfs', '-ll', squash])
+    check_console_reboot_policy(listing, cat(CONSOLE_POLICY))
     if (('squashfs-root/'+str(INTEL_GRUB) in listing) != intel_sriov
             or intel_sriov and cat(str(INTEL_GRUB)) != INTEL_INPUT.read_text()):
         raise ValueError('Installed Intel SR-IOV policy does not match image manifest')
