@@ -145,11 +145,14 @@ class Installer(unittest.TestCase):
 db_x_loadtemplatefile() { grep -q '^Type: password' "$1"; }
 db_subst() { test "$3" = "lan0, lan1"; }
 db_fset() { :; }
-db_input() { test "$1" = critical; }
+db_input() {
+    test "$1" = critical
+    if [ "$2" = eonox/retry ]; then exit 42; fi
+}
 db_go() { :; }
 db_set() { test -z "$2"; }
 """)
-        (self.root/'input').write_text(secrets.token_hex(16))
+        (self.root/'input').write_text(secrets.token_hex(4))
         chroot = self.root/'chroot'
         chroot.write_text("""#!/bin/sh
 set -eu
@@ -188,7 +191,12 @@ echo "$1" >> "$TEST_ROOT/calls"
         for nic in ('lo', '../lan1', 'missing', 'lan1 -bad'):
             self.assertNotEqual(run(nic).returncode, 0)
             self.assertFalse(calls.exists())
-        for selected, expected in [('auto', 'lan1'), ('lan0: test adapter', 'lan0'), ('lan1', 'lan1')]:
+        for size in (7, 1025):
+            (self.root/'input').write_text(secrets.token_hex(size)[:size])
+            self.assertEqual(run().returncode, 42)
+            self.assertFalse(calls.exists())
+        for selected, expected, size in [('auto', 'lan1', 8), ('lan0: test adapter', 'lan0', 32), ('lan1', 'lan1', 1024)]:
+            (self.root/'input').write_text(secrets.token_hex(size)[:size])
             result = run(selected)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn((self.root/'input').read_bytes(), result.stdout+result.stderr)
