@@ -517,6 +517,8 @@ def check_installer(initrd, issue):
         raise ValueError('Installer and login must display the Eonox banner')
     if extract(SPLASH) != (ROOT/'image'/INSTALLER/SPLASH).read_text():
         raise ValueError('Eonox installer startup script missing or modified')
+    if extract('eonox-finalize') != (ROOT/'image'/INSTALLER/'eonox-finalize').read_text():
+        raise ValueError('Installer account finalizer missing or modified')
     return extract('preseed.cfg')
 
 

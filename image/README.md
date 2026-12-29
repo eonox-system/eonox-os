@@ -27,7 +27,10 @@ Both **Live OS** entries open a local shell automatically as `live`.
 The medium runs a live-config hook that creates this unprivileged user in
 the temporary live filesystem. Its password is locked and it has no sudo
 access. Anyone with console access can use the shell. The installer skips
-this hook and asks you to create your own account.
+this hook and asks you to create your own account. On both OS-only and
+managed installations, the installer adds that account to the Debian
+`sudo` group, even when you set a root password. Use your own login
+password for `sudo`. Skipping user creation leaves group membership alone.
 
 On the live system and installed hosts, pressing Ctrl+Alt+Del at the
 console cannot reboot the server. The image masks `ctrl-alt-del.target`

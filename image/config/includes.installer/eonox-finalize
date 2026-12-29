@@ -1,0 +1,13 @@
+#!/bin/sh
+# Use the account selected by Debian Installer, even if root also has a password.
+set -eu
+. /usr/share/debconf/confmodule
+db_get passwd/make-user
+case "$RET" in
+    true)
+        db_get passwd/username
+        test -n "$RET"
+        in-target /usr/lib/eonox/finalize-install "$RET" ;;
+    false) in-target /usr/lib/eonox/finalize-install ;;
+    *) exit 1 ;;
+esac

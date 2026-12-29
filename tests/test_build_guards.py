@@ -31,12 +31,12 @@ class BuildGuards(unittest.TestCase):
             def inspect():
                 archive = subprocess.check_output(
                     ['cpio', '--quiet', '-o', '-H', 'newc'], cwd=installer,
-                    input=f'./preseed.cfg\n./eonox-banner\n./{image.SPLASH}\n'.encode())
+                    input=f'./preseed.cfg\n./eonox-banner\n./eonox-finalize\n./{image.SPLASH}\n'.encode())
                 initrd.write_bytes(gzip.compress(archive))
                 return image.check_installer(initrd, issue)
 
             self.assertEqual(inspect(), (installer/'preseed.cfg').read_text())
-            for name in ('eonox-banner', image.SPLASH):
+            for name in ('eonox-banner', 'eonox-finalize', image.SPLASH):
                 path = installer/name
                 original = path.read_bytes()
                 path.write_bytes(b'')

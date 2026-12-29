@@ -40,7 +40,7 @@ elif command[0]=='grub-install':
  target.mkdir(parents=True,exist_ok=True)
  (target/('BOOTX64.EFI' if '--removable' in command else 'grubx64.efi')).write_text('fixture binary')
 elif command[0]=='update-grub':(r/'boot/grub/grub.cfg').write_text('fixture main GRUB')
-elif command[0]=='chown':pass
+elif command[0] in ('chown','usermod'):pass
 else:sys.exit('unexpected native command')
 ''')
         systemctl = mock / 'systemctl'
@@ -52,13 +52,24 @@ else:sys.exit('unexpected native command')
         env = dict(os.environ, EONOX_OS_ROOT=str(root), PATH=str(mock) + ':' + os.environ['PATH'])
         return root, env
 
-    def invoke(self, env, success=True):
-        result = subprocess.run(['sh', str(FINALIZE)], env=env, text=True, capture_output=True)
+    def invoke(self, env, success=True, user=None):
+        result = subprocess.run(['sh', str(FINALIZE)] + ([] if user is None else [user]), env=env, text=True, capture_output=True)
         if success:
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
             self.assertNotEqual(result.returncode, 0)
         return result
+
+    def test_only_selected_login_joins_sudo(self):
+        for user in ('operator', None, 'root', 'daemon', 'missing', '-invalid'):
+            with self.subTest(user=user), tempfile.TemporaryDirectory() as directory:
+                root, env = self.fixture(Path(directory), '1111-2222', efi=False)
+                (root/'etc/passwd').write_text('root:x:0:0::/:/bin/sh\ndaemon:x:1:1::/:/bin/false\n'
+                                               'other:x:1000:1000::/:/bin/sh\noperator:x:1001:1001::/:/bin/sh\n')
+                self.invoke(env, user in ('operator', None), user)
+                calls = (root/'calls').read_text().splitlines() if (root/'calls').exists() else []
+                groups = [json.loads(c) for c in calls if 'usermod' in c]
+                self.assertEqual(groups, [['usermod', '-aG', 'sudo', 'operator']] if user == 'operator' else [])
 
     def test_fresh_target_has_signed_sources_unique_keys_and_hostname(self):
         with tempfile.TemporaryDirectory() as directory:
