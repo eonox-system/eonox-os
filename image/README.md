@@ -1,6 +1,6 @@
-# Build the OS-only development ISO
+# Build the Eonox development ISO
 
-This recipe excludes the eonoxd package and all its binaries/services. It
+The default recipe excludes the eonoxd package and all its binaries/services. It
 includes minimal Debian, QEMU/libvirt dependencies, custom RT/ACS and standard
 recovery kernels, `rt-tests` (including cyclictest), Vim, OpenSSH server and the
 text Debian Installer.
@@ -77,6 +77,49 @@ The final `ISO=` line points to `dist/iso/eonox-base-trixie-amd64.iso`. Check
 use `make inspect ISO=dist/iso/eonox-base-trixie-amd64.iso`.
 This build is independent of the management application and rejects
 application packages on public media.
+
+## Managed installer
+
+Supply a trusted local package explicitly. It will run with installation
+privileges on the target. An on-media digest detects changes to the package
+but cannot authenticate its publisher. Keep managed images, packages,
+temporary directories and inspection records private.
+
+```sh
+deb=/absolute/path/to/eonoxd.deb
+make preflight EONOXD_DEB="$deb" &&
+make iso EONOXD_DEB="$deb"
+```
+
+Use `make iso-prepare EONOXD_DEB="$deb"` to stage only. Add
+`INTEL_SRIOV=1` to either installer variant for the optional PCI policy.
+Relative package paths start at the OS repository root, including with
+`make -C`. The package must be a regular file. Passing an empty value or
+setting it only in the environment is an error.
+
+The [managed builder](../scripts/managed.py) checks the package identity,
+amd64 architecture, required executables, both static TuneD profiles and
+the managed IRQ helper. It uses the same kernel builder and live-build
+recipe as the base image. The package stays outside the live filesystem.
+The builder checks the finished media against the supplied package digest
+and the [installer script](../scripts/install-management) before export.
+
+The complete installer always goes to `dist/managed/eonox-amd64.iso`
+in this OS checkout, regardless of the package location. Each full managed
+build replaces `dist/managed/` and old `build/managed-*` jobs. It retains
+`build/downloads/`, the input package and the OS-only export in `dist/iso/`.
+The package directory is only an input. Keep the package outside generated
+job and export directories.
+
+Run `(cd dist/managed && sha256sum -c SHA256SUMS)` to check the ISO.
+The adjacent `installer.json` records the application
+version and digest. `live-packages.tsv` covers the base filesystem only.
+
+Choose **Install Eonox with management**, select the management interface
+and set a temporary web password. Debian Installer verifies the package,
+finalizes the OS, installs the package offline and enables LAN management.
+After first boot use the HTTPS address on the console. Check the certificate
+fingerprint there before signing in as `admin` and changing the password.
 
 ## Standard build
 

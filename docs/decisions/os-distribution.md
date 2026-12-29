@@ -1,6 +1,11 @@
 # Independent Eonox OS build
 
-**Scope** — The base image installs a Debian host for Linux virtualization. The release goal is a build that can be inspected and repeated without the management application. The intended output is an OS-only ISO. The eonoxd package is a separate installation.
+The default image installs a Debian host for Linux virtualization. It must
+build from this repository alone. The optional [managed installer](../../image/README.md#managed-installer)
+accepts a separately built package through `EONOXD_DEB`. Only installer
+integration belongs here. Keep application code, binaries and combined media
+out of the public tree and public releases. The checklist below covers
+the OS-only image.
 
 ## Inputs for a complete public build
 

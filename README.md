@@ -6,9 +6,13 @@ Eonox OS runs real-time virtual machines with QEMU/KVM and libvirt.
 It includes a PREEMPT_RT kernel, a Debian recovery kernel, two TuneD
 profiles and latency tools.
 
+See [how Eonox fits together](docs/composition.md) for diagrams of the
+ISO build and the installed virtualization host.
+
 Manage the base installation from the console or over SSH. The web
 interface and [management API](docs/api/README.md) require a separate
-application. With LAN HTTPS enabled, its default management URL is
+application. The [managed installer](#include-the-management-application)
+can install it offline. With LAN HTTPS enabled, its default management URL is
 `https://<private-ip>:36669/`. The OS-only image has no web listener.
 
 ## Install on a host
@@ -44,6 +48,31 @@ Measure host and guest latency separately under representative load.
 
 ## Build the ISO
 
+Run the build in **eonox-os**. Plain `make iso` produces the OS-only
+image. To include management, [supply a local application package](#include-the-management-application).
+
+### Docker
+
+From the repository root, choose one [Docker build](docker/README.md).
+The launcher builds the Debian tool image, starts a disposable container,
+copies verified artifacts back to your account and removes the container.
+
+```sh
+# OS only
+scripts/docker-build iso
+
+# Complete installer with a supplied package
+scripts/docker-build iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
+```
+
+The outputs are `dist/iso/eonox-base-trixie-amd64.iso` and
+`dist/managed/eonox-amd64.iso` respectively. A full build clears the previous
+export of that variant. Run ISO assembly on a trusted Linux amd64 runner.
+See the [Docker guide](docker/README.md) for application packaging, runner
+privileges, cache volumes and the CI smoke test.
+
+### Native Debian builder
+
 Use a dedicated Debian 13 amd64 builder with Debian mirror access and
 12 GiB free after kernel preparation. Install the [image tools](image/README.md)
 and [kernel build dependencies](kernel/README.md). The OS builds independently
@@ -60,8 +89,8 @@ make preflight
 make iso
 ```
 
-The inspected image is always `dist/iso/eonox-base-trixie-amd64.iso`.
-Each `make iso` clears the previous export and old build jobs before starting.
+The OS-only image is `dist/iso/eonox-base-trixie-amd64.iso`.
+Each `make iso` clears the selected variant's previous export and old build jobs before starting.
 Keep any image you need outside the generated directories.
 
 | Option | Purpose |
@@ -70,6 +99,22 @@ Keep any image you need outside the generated directories.
 | `make iso-prepare` | Stage a fresh build without sudo or ISO assembly. |
 | `KERNEL_DEB=/absolute/path/to/kernel.deb` | Append to `make preflight`, `make iso-prepare` or `make iso` to use an external copy of the pinned package. |
 | `make iso INTEL_SRIOV=1` | Enable [Intel IOMMU and PCI bus reassignment](image/README.md#choose-the-pci-boot-settings). Network interface names may change. |
+
+### Include the management application
+
+Build or obtain a trusted amd64 `eonoxd` Debian package first. From this
+repository, pass its exact path on the Make command line.
+
+```sh
+make iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
+```
+
+The same option works with `preflight` and `iso-prepare`. The builder
+reads the version from the package. It never searches for the latest
+package or compiles application code. The complete image always goes to
+`dist/managed/eonox-amd64.iso`. Keep that image and its manifests private.
+Verify it with `(cd dist/managed && sha256sum -c SHA256SUMS)`.
+See [managed image outputs and installation](image/README.md#managed-installer).
 
 ## Contribute
 

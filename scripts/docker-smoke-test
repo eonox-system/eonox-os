@@ -1,0 +1,10 @@
+#!/bin/bash
+# Non-privileged CI check. No ISO assembly or replacement of local artifacts.
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+if [[ -z ${EONOX_BUILDER_IMAGE:-} ]]; then
+    scripts/docker-build image
+    export EONOX_BUILDER_IMAGE=eonox-os-builder:trixie
+fi
+scripts/docker-build test
+scripts/docker-build preflight "$@"

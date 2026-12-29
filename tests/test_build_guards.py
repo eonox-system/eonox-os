@@ -63,6 +63,19 @@ class BuildGuards(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 image.build_path(path)
 
+    def test_container_skips_logind_but_still_isolates_mounts(self):
+        for flag, first in [('1', 'unshare'), ('', 'systemd-inhibit')]:
+            with patch.dict(image.os.environ, EONOX_CONTAINER=flag), \
+                    patch.object(image.os, 'geteuid', return_value=0), \
+                    patch.object(image, 'build_path', return_value='fixture'), \
+                    patch.object(image, 'run') as command:
+                image.build('fixture')
+                args = command.call_args.args[0]
+                self.assertEqual(args[0], first)
+                self.assertEqual(args[args.index('unshare'):args.index('private')+1], [
+                    'unshare', '--mount', '--pid', '--fork', '--mount-proc', '--propagation', 'private'])
+                self.assertEqual(args[-2:], ['_build', 'fixture'])
+
     def test_changed_recipe_cannot_resume_a_prepared_tree(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

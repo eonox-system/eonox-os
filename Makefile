@@ -6,6 +6,14 @@ endif
 export EONOX_KERNEL_DEB := $(KERNEL_DEB)
 export KERNEL_INPUTS KERNEL_JOBS
 IMAGE = $(PYTHON) -B scripts/image.py
+# Require a deliberate opt-in for each build. Never discover a package implicitly.
+INSTALLER = $(IMAGE)
+ifeq ($(origin EONOXD_DEB),command line)
+export EONOXD_DEB
+INSTALLER = $(PYTHON) -B scripts/managed.py
+else ifneq ($(origin EONOXD_DEB),undefined)
+$(error Pass EONOXD_DEB on the make command line, not through the environment)
+endif
 OPTIONS = $(if $(filter 1,$(INTEL_SRIOV)),--intel-sriov)
 
 .PHONY: test kernel preflight iso-prepare iso inspect
@@ -14,10 +22,10 @@ test:
 kernel:
 	$(IMAGE) kernel
 preflight:
-	$(IMAGE) preflight
+	$(INSTALLER) preflight
 iso-prepare:
-	$(IMAGE) prepare $(OPTIONS)
+	$(INSTALLER) prepare $(OPTIONS)
 iso:
-	$(IMAGE) iso $(OPTIONS)
+	$(INSTALLER) iso $(OPTIONS)
 inspect:
 	$(IMAGE) inspect "$(ISO)"

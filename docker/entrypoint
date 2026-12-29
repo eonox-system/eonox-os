@@ -1,0 +1,50 @@
+#!/bin/bash
+# Only /src and /inputs are host mounts, both read-only. Work is disposable.
+set -euo pipefail
+umask 022
+cd /work
+action=${1:?missing build action}
+shift
+
+# Host files can be mode 0600. Read as container root and unpack as the
+# unprivileged builder. Never chmod or chown a bind mount.
+as_builder=(setpriv --reuid=builder --regid=builder --init-groups)
+export HOME=/home/builder
+tar -C /src -cf - . | "${as_builder[@]}" tar --no-same-owner -xf -
+if [[ $action == app ]]; then
+    install -d -o builder -g builder /home/builder/go
+    exec "${as_builder[@]}" make alpha "$@"
+fi
+install -d -o builder -g builder /work/downloads /work/build /work/build/downloads
+for input in kernel.deb eonoxd.deb; do
+    if [[ -f /inputs/$input ]]; then
+        install -o builder -g builder -m 0600 "/inputs/$input" "/work/$input"
+    fi
+done
+if [[ -d /inputs/sources ]]; then
+    install -d -o builder -g builder /work/sources
+    for archive in /inputs/sources/*.deb /inputs/sources/*.tar.xz; do
+        [[ -f $archive ]] || continue
+        install -o builder -g builder -m 0600 "$archive" /work/sources/
+    done
+fi
+if [[ $action == kernel ]]; then
+    "${as_builder[@]}" make kernel "$@" | tee /tmp/kernel-result
+    package=$(sed -n 's/^KERNEL_PACKAGE=//p' /tmp/kernel-result)
+    [[ -s $package && $package == /work/downloads/kernel/*/*.deb ]]
+    "${as_builder[@]}" mkdir -p dist/kernel
+    "${as_builder[@]}" cp -- "$package" dist/kernel/
+    cd dist/kernel
+    sha256sum -- *.deb > SHA256SUMS
+    exit 0
+fi
+# Show live-build's last diagnostics in CI even when assembly failed.
+if "${as_builder[@]}" make "$action" "$@"; then
+    exit 0
+else
+    status=$?
+    for log in build-active/base-*/build.log build/managed-*/build-active/base-*/build.log; do
+        if [[ -f $log ]]; then tail -n 50 "$log" >&2; fi
+    done
+    exit "$status"
+fi

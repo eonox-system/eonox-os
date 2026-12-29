@@ -35,6 +35,21 @@ class KernelBuild(unittest.TestCase):
     def test_checked_in_recipe_matches_every_pin(self):
         image.kernel_recipe(image.manifest_inputs())
 
+    def test_build_uses_available_cpus_unless_overridden(self):
+        data = image.manifest_inputs()
+        with patch.dict(os.environ, KERNEL_JOBS=''), patch.object(image, 'output') as detect:
+            for count in (1, 16, 64):
+                detect.return_value = f'{count}\n'
+                recipe = image.kernel_recipe(data)
+                self.assertEqual(recipe.jobs, count)
+                detect.assert_called_with(['nproc'])
+            detect.reset_mock()
+            os.environ['KERNEL_JOBS'] = '3'
+            manual = image.kernel_recipe(data)
+            self.assertEqual(manual.jobs, 3)
+            self.assertEqual(manual.key, recipe.key)
+            detect.assert_not_called()
+
     def fixture(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

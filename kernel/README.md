@@ -22,8 +22,9 @@ make kernel
 ```
 
 This runs the same kernel stage as `make iso-prepare` and `make iso`.
-It never installs a kernel on the builder. Set `KERNEL_JOBS=8` to change
-the default of four parallel jobs. The final `KERNEL_PACKAGE=` line shows
+It never installs a kernel on the builder. Kernel compilation defaults to
+one job per available logical CPU, as reported by `nproc` on the builder.
+Set `KERNEL_JOBS=8` to override the count. The final `KERNEL_PACKAGE=` line shows
 the selected package. The ISO targets find it automatically.
 
 ### Sources and patches

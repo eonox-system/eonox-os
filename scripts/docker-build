@@ -1,0 +1,196 @@
+#!/bin/bash
+# Non-interactive launcher for local checkouts and CI runners with a local Docker daemon.
+set -euo pipefail
+umask 077
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+fail() { printf 'docker-build: %s\n' "$*" >&2; exit 1; }
+usage() {
+    cat <<'HELP'
+Usage: scripts/docker-build ACTION [NAME=value ...]
+  image | app-image     Build only the OS or application tool image
+  test | preflight      Run recipe tests or check build prerequisites
+  kernel                Build the RT kernel, export to dist/kernel/
+  iso-prepare | iso     Stage in a disposable container or export an inspected ISO
+  app APP_DIR=PATH      Build the application package in its own checkout's dist/
+Options: EONOXD_DEB=FILE KERNEL_DEB=FILE KERNEL_INPUTS=DIR KERNEL_JOBS=N
+         INTEL_SRIOV=0|1 ALPHA_REVISION=N~alpha
+Set EONOX_BUILDER_IMAGE to use a prebuilt image for the selected action.
+HELP
+}
+action=${1:-help}
+case $action in
+    help|-h|--help) usage; exit 0 ;;
+    image|test|preflight|kernel|iso-prepare|iso) target=os ;;
+    app|app-image) target=app ;;
+    *) usage >&2; exit 2 ;;
+esac
+shift
+source_dir=$root
+args=()
+mounts=()
+variant=iso
+marker=build-inputs.json
+iso=eonox-base-trixie-amd64.iso
+# Do not let -v create misspelled paths or interpret a colon as a mount option.
+bind_input() {
+    local src=$1 dest=$2
+    [[ -e $src && ! -L $src && $src != *:* ]] || fail "Invalid input: $src"
+    src=$(realpath -e -- "$src")
+    [[ $src != *:* ]] || fail 'Docker mount paths cannot contain a colon'
+    mounts+=(-v "$src:$dest:ro")
+}
+for option in "$@"; do
+    value=${option#*=}
+    [[ -n $value ]] || fail "Missing value for ${option%%=*}"
+    case "$action:$option" in
+        app:APP_DIR=*)
+            source_dir=$(cd -- "$value" && pwd -P) ;;
+        app:ALPHA_REVISION=*)
+            [[ $value =~ ^[0-9]+~alpha$ ]] || fail 'Expected a numeric Alpha revision followed by ~alpha'
+            args+=("$option") ;;
+        iso:EONOXD_DEB=*|iso-prepare:EONOXD_DEB=*|preflight:EONOXD_DEB=*)
+            [[ -f $value ]] || fail 'Expected an application package'
+            bind_input "$value" /inputs/eonoxd.deb
+            args+=(EONOXD_DEB=/work/eonoxd.deb)
+            variant=managed
+            marker=installer.json
+            iso=eonox-amd64.iso ;;
+        iso:INTEL_SRIOV=[01]|iso-prepare:INTEL_SRIOV=[01]) args+=("$option") ;;
+        iso:KERNEL_DEB=*|iso-prepare:KERNEL_DEB=*|preflight:KERNEL_DEB=*)
+            [[ -f $value ]] || fail 'Expected a kernel package'
+            bind_input "$value" /inputs/kernel.deb
+            args+=(KERNEL_DEB=/work/kernel.deb) ;;
+        iso:KERNEL_INPUTS=*|iso-prepare:KERNEL_INPUTS=*|preflight:KERNEL_INPUTS=*|kernel:KERNEL_INPUTS=*)
+            [[ -d $value ]] || fail 'Expected a kernel input directory'
+            bind_input "$value" /inputs/sources
+            args+=(KERNEL_INPUTS=/work/sources) ;;
+        iso:KERNEL_JOBS=*|iso-prepare:KERNEL_JOBS=*|kernel:KERNEL_JOBS=*)
+            [[ $value =~ ^[1-9][0-9]*$ ]] || fail 'Expected a positive job count'
+            args+=("$option") ;;
+        *) fail "Unsupported option for $action: ${option%%=*}" ;;
+    esac
+done
+
+command -v docker >/dev/null || fail 'Docker CLI is required'
+tag="eonox-$target-builder:trixie"
+build_image() {
+    docker build --target "$target" --tag "$tag" "$@" "$root"
+}
+if [[ $action == image || $action == app-image ]]; then
+    build_image
+    exit 0
+fi
+if [[ $target == app ]]; then
+    [[ $source_dir != "$root" ]] || fail 'app requires APP_DIR pointing to the application checkout'
+    inputs=(Makefile README.md go.mod go.sum cmd internal deployment)
+else
+    inputs=(Makefile scripts kernel packages image tuned tests)
+fi
+for name in "${inputs[@]}"; do
+    bind_input "$source_dir/$name" "/src/$name"
+done
+# Same directory lock as the native recipe. Never mount the host output writable.
+exec 9<"$source_dir"
+flock -n 9 || fail 'Another job is running in this checkout'
+dist=$source_dir/dist
+[[ ! -L $dist ]] || fail 'Refusing a linked output directory'
+mkdir -p -- "$dist"
+tmp=$(mktemp -d "$dist/.docker-XXXXXXXX")
+cleanup() {
+    local status=$? id
+    trap - EXIT INT TERM HUP
+    if [[ -s $tmp/cid ]]; then
+        id=$(<"$tmp/cid")
+        if [[ $id =~ ^[0-9a-f]{64}$ ]]; then
+            docker rm -fv "$id" >/dev/null || { echo "Check container $id" >&2; status=1; }
+        fi
+    fi
+    rm -rf -- "$tmp"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+if [[ $action == kernel ]]; then
+    variant=kernel
+    marker=SHA256SUMS
+fi
+if [[ $action == iso || $action == kernel ]]; then
+    out=$dist/$variant
+    if [[ -e $out || -L $out ]]; then
+        [[ -d $out && ! -L $out && -f $out/$marker && ! -L $out/$marker ]] ||
+            fail "Unrecognized previous output: $out"
+        # Also refuse bind mounts, including ones on the same filesystem.
+        while read -r _ _ _ _ mount_path _; do
+            printf -v mount_path '%b' "$mount_path"
+            [[ $mount_path != "$out" && $mount_path != "$out/"* ]] ||
+                fail "Mounted filesystem in output: $out"
+        done </proc/self/mountinfo
+        rm -rf --one-file-system -- "$out"
+    fi
+fi
+if [[ -n ${EONOX_BUILDER_IMAGE:-} ]]; then
+    tag=$EONOX_BUILDER_IMAGE
+else
+    # Concurrent CI checkouts may update the same convenience tag.
+    build_image --iidfile "$tmp/image"
+    tag=$(<"$tmp/image")
+    [[ $tag =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'Docker returned no valid image ID'
+fi
+# Named volumes hold downloads, never a build tree or an installed system.
+cache=${EONOX_CACHE:-eonox-$(printf '%s' "$source_dir" | sha256sum | cut -c1-16)}
+[[ $cache =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || fail 'Invalid Docker cache name'
+case $target in
+    app) mounts+=(-v "$cache-go:/home/builder/go") ;;
+    os) mounts+=(-v "$cache-os:/work/downloads" -v "$cache-managed:/work/build/downloads") ;;
+esac
+security=(--security-opt no-new-privileges)
+if [[ $action == iso ]]; then
+    # Debian live-build mounts proc, sysfs and devpts in a private namespace.
+    security=(--cap-add SYS_ADMIN)
+    if [[ -e /sys/module/apparmor/parameters/enabled ]]; then
+        security+=(--security-opt apparmor=unconfined)
+    fi
+fi
+# Register the ID before starting work, including when a CI job is cancelled.
+docker create --init --cidfile "$tmp/cid" "${security[@]}" "${mounts[@]}" \
+    "$tag" "$action" "${args[@]}" >/dev/null
+id=$(<"$tmp/cid")
+[[ $id =~ ^[0-9a-f]{64}$ ]] || fail 'Docker returned no valid container ID'
+docker start --attach "$id" &
+wait "$!"
+status=$(docker wait "$id")
+[[ $status =~ ^[0-9]+$ ]] || fail 'Missing container exit status'
+if (( status != 0 )); then exit "$status"; fi
+case $action in
+    test|preflight|iso-prepare) exit 0 ;;
+    app) export_dir=/work/dist ;;
+    *) export_dir=/work/dist/$variant ;;
+esac
+# docker cp without -a creates files as the invoking host user, even for
+# containers running with a different UID. Publish only a completed copy.
+mkdir "$tmp/export"
+docker cp "$id:$export_dir/." "$tmp/export"
+if [[ $action == app ]]; then
+    shopt -s nullglob
+    packages=("$tmp/export"/eonoxd_*_amd64.deb)
+    [[ ${#packages[@]} == 1 && -f ${packages[0]} && ! -L ${packages[0]} ]] ||
+        fail 'Expected one application package'
+    mv -fT -- "${packages[0]}" "$dist/${packages[0]##*/}"
+    echo "EONOXD_DEB=$dist/${packages[0]##*/}"
+else
+    [[ -f $tmp/export/$marker && -f $tmp/export/SHA256SUMS ]] || fail 'Missing export metadata'
+    if [[ $action == iso ]]; then
+        artifact=$iso
+    else
+        packages=("$tmp/export"/linux-image-*.deb)
+        [[ ${#packages[@]} == 1 ]] || fail 'Expected one kernel package'
+        artifact=${packages[0]##*/}
+    fi
+    [[ -s $tmp/export/$artifact && ! -L $tmp/export/$artifact ]] || fail 'Missing build artifact'
+    (cd "$tmp/export" && sha256sum -- "$artifact" | cmp - SHA256SUMS) || fail 'Artifact checksum mismatch'
+    mv -T -- "$tmp/export" "$out"
+    if [[ $action == iso ]]; then echo "ISO=$out/$iso"; else echo "KERNEL_DIR=$out"; fi
+fi

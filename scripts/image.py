@@ -29,7 +29,16 @@ INTEL_GRUB = Path('etc/default/grub.d/61-eonox-intel-sriov.cfg')
 INTEL_INPUT = ROOT/'packages'/INTEL_GRUB.name
 INTEL_ARGS = ('intel_iommu=on', 'pci=assign-busses')
 TOOLS = ('lb', 'debootstrap', 'xorriso', 'mksquashfs', 'unsquashfs', 'mformat',
-         'mkfs.vfat', 'cpio', 'unshare', 'systemd-inhibit', 'dpkg-deb')
+         'mkfs.vfat', 'cpio', 'unshare', 'dpkg-deb', 'sudo')
+
+
+def inhibitor():
+    # A Docker runner has no host logind session. Keep the mount/PID
+    # namespaces and the same privileged payload checks in both cases.
+    if os.environ.get('EONOX_CONTAINER') == '1':
+        return []
+    return ['systemd-inhibit', '--what=sleep:idle', '--who=eonox builder',
+            '--why=Image assembly']
 
 
 def run(args, **kw):
@@ -85,7 +94,11 @@ def inputs():
 
 
 def kernel_recipe(data):
-    return runpy.run_path(str(ROOT/'kernel/build.py'))['KernelBuild'](ROOT, data)
+    recipe = runpy.run_path(str(ROOT/'kernel/build.py'))['KernelBuild'](ROOT, data)
+    # Parallelism is local to this invocation, independent of the cached recipe.
+    if not os.getenv('KERNEL_JOBS'):
+        recipe.jobs = int(output(['nproc']))
+    return recipe
 
 
 def resolve_kernel(*, check_only=False):
@@ -133,7 +146,7 @@ def builder_version():
 
 def preflight(*, prepare_kernel=False):
     data = manifest_inputs()
-    missing = [x for x in TOOLS if not shutil.which(x)]
+    missing = [x for x in (*TOOLS, *inhibitor()[:1]) if not shutil.which(x)]
     free = shutil.disk_usage(ROOT).free
     errors = []
     if missing:
@@ -149,7 +162,7 @@ def preflight(*, prepare_kernel=False):
         data, package = resolve_kernel(check_only=not prepare_kernel)
     print(json.dumps({'free_gib': round(free/1024**3, 2), 'missing': missing,
                       'errors': errors, 'kernel_hash_verified': package is not None,
-                      'eonoxd_included': False}, indent=2))
+                      'eonoxd_in_live_root': False}, indent=2))
     if errors:
         raise SystemExit(1)
     return data, package
@@ -256,7 +269,7 @@ def remove_job(path, *, work=False):
              '--', path.name], cwd=path.parent)
 
 
-def reset_iso(root, prefix, work_dir, manifest, *, keep=None):
+def reset_iso(root, prefix, work_dir, manifest, *, keep=None, export='iso'):
     """Retire only our exports and generated jobs. Leave packages and caches alone."""
     dist = root/'dist'
     work = root/work_dir
@@ -269,10 +282,10 @@ def reset_iso(root, prefix, work_dir, manifest, *, keep=None):
         for path in list(directory.iterdir()):
             if path == keep:
                 continue
-            if directory == dist and path.name in ('iso', '.iso-pending'):
+            if directory == dist and path.name in (export, f'.{export}-pending'):
                 if path.is_symlink() or not path.is_dir():
                     raise ValueError(f'Unsafe ISO directory: {path}')
-                if path.name == 'iso' and any(path.iterdir()) and (
+                if path.name == export and any(path.iterdir()) and (
                         (path/manifest).is_symlink() or not (path/manifest).is_file()):
                     raise ValueError(f'Unrecognized ISO output: {path}')
                 remove_job(path)
@@ -282,7 +295,7 @@ def reset_iso(root, prefix, work_dir, manifest, *, keep=None):
                     markers.append(path/'.iso-job')
                 if any(m.is_file() and not m.is_symlink() for m in markers):
                     remove_job(path, work=directory == work)
-    return dist/'iso'
+    return dist/export
 
 
 def prepare(intel_sriov=False, *, downloads=None):
@@ -401,8 +414,7 @@ def build(value, inner=False):
     path = build_path(value)
     if not inner:
         # Mount propagation cannot expose chroot mounts to the workstation.
-        run(['systemd-inhibit', '--what=sleep:idle', '--who=eonox builder',
-             '--why=Image assembly', 'unshare', '--mount', '--pid', '--fork',
+        run([*inhibitor(), 'unshare', '--mount', '--pid', '--fork',
              '--mount-proc', '--propagation', 'private', sys.executable,
              Path(__file__).resolve(), '_build', path])
         return
