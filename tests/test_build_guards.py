@@ -23,6 +23,8 @@ class BuildGuards(unittest.TestCase):
             image.stage_boot_policy(stage, False)
             issue = (stage/image.ISSUE).read_text('ascii')
             self.assertIn('Eonox', issue)
+            # Reserve ten rows for management details and login on an 80x25 console.
+            self.assertLessEqual(len(issue.splitlines()), 15)
             self.assertLessEqual(max(map(len, issue.splitlines())), 79)
             self.assertNotIn('\\', issue)  # getty escape sequences
             installer = stage/image.INSTALLER
