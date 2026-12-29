@@ -51,6 +51,28 @@ Measure host and guest latency separately under representative load.
 Run the build in **eonox-os**. Plain `make iso` produces the OS-only
 image. To include management, [supply a local application package](#include-the-management-application).
 
+### Docker
+
+From the repository root, choose one [Docker build](docker/README.md).
+The launcher builds the Debian tool image, starts a disposable container,
+copies verified artifacts back to your account and removes the container.
+
+```sh
+# OS only
+scripts/docker-build iso
+
+# Complete installer with a supplied package
+scripts/docker-build iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
+```
+
+The outputs are `dist/iso/eonox-base-trixie-amd64.iso` and
+`dist/managed/eonox-amd64.iso` respectively. A full build clears the previous
+export of that variant. Run ISO assembly on a trusted Linux amd64 runner.
+See the [Docker guide](docker/README.md) for application packaging, runner
+privileges, cache volumes and the CI smoke test.
+
+### Native Debian builder
+
 Use a dedicated Debian 13 amd64 builder with Debian mirror access and
 12 GiB free after kernel preparation. Install the [image tools](image/README.md)
 and [kernel build dependencies](kernel/README.md). The OS builds independently

@@ -29,7 +29,16 @@ INTEL_GRUB = Path('etc/default/grub.d/61-eonox-intel-sriov.cfg')
 INTEL_INPUT = ROOT/'packages'/INTEL_GRUB.name
 INTEL_ARGS = ('intel_iommu=on', 'pci=assign-busses')
 TOOLS = ('lb', 'debootstrap', 'xorriso', 'mksquashfs', 'unsquashfs', 'mformat',
-         'mkfs.vfat', 'cpio', 'unshare', 'systemd-inhibit', 'dpkg-deb')
+         'mkfs.vfat', 'cpio', 'unshare', 'dpkg-deb', 'sudo')
+
+
+def inhibitor():
+    # A Docker runner has no host logind session. Keep the mount/PID
+    # namespaces and the same privileged payload checks in both cases.
+    if os.environ.get('EONOX_CONTAINER') == '1':
+        return []
+    return ['systemd-inhibit', '--what=sleep:idle', '--who=eonox builder',
+            '--why=Image assembly']
 
 
 def run(args, **kw):
@@ -133,7 +142,7 @@ def builder_version():
 
 def preflight(*, prepare_kernel=False):
     data = manifest_inputs()
-    missing = [x for x in TOOLS if not shutil.which(x)]
+    missing = [x for x in (*TOOLS, *inhibitor()[:1]) if not shutil.which(x)]
     free = shutil.disk_usage(ROOT).free
     errors = []
     if missing:
@@ -401,8 +410,7 @@ def build(value, inner=False):
     path = build_path(value)
     if not inner:
         # Mount propagation cannot expose chroot mounts to the workstation.
-        run(['systemd-inhibit', '--what=sleep:idle', '--who=eonox builder',
-             '--why=Image assembly', 'unshare', '--mount', '--pid', '--fork',
+        run([*inhibitor(), 'unshare', '--mount', '--pid', '--fork',
              '--mount-proc', '--propagation', 'private', sys.executable,
              Path(__file__).resolve(), '_build', path])
         return

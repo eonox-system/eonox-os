@@ -1,0 +1,5 @@
+# The builder image carries tools only. Source and packages are runtime inputs.
+**
+!docker/
+docker/**
+!docker/entrypoint
