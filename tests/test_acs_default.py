@@ -27,13 +27,15 @@ class ACSDefault(unittest.TestCase):
         . "$1"
         if [ "$#" = 2 ]; then . "$2"; fi
         echo "$GRUB_DEFAULT"
+        echo "$GRUB_TIMEOUT"
         echo "${GRUB_CMDLINE_LINUX-}"
         echo "${GRUB_CMDLINE_LINUX_DEFAULT-}"
         """
         inputs = [GRUB, image.INTEL_INPUT] if intel_sriov else [GRUB]
-        default, common, normal = subprocess.check_output(
+        default, timeout, common, normal = subprocess.check_output(
             ['sh', '-euc', script, 'test', *inputs], env=settings, text=True).splitlines()
         self.assertEqual(default, 'gnulinux-'+self.kernel['release']+'-advanced-fixture')
+        self.assertEqual(timeout, '3')
         self.assertEqual(common, settings.get('GRUB_CMDLINE_LINUX', ''))
         return normal.split()
 
