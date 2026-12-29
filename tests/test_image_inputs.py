@@ -50,6 +50,19 @@ class ImageInputs(unittest.TestCase):
                 self.assertTrue((build/image.LIVE_CONSOLE).is_file())
                 self.assertTrue((build/'config/includes.chroot/usr/lib/eonox/finalize-install').stat().st_mode & 0o111)
                 self.assertEqual((build/'config/includes.chroot'/image.INTEL_GRUB).exists(), intel)
+                hook = build/'config/hooks/live/0500-base-policy.hook.chroot'
+                self.assertIn('systemctl mask ctrl-alt-del.target', hook.read_text().splitlines())
+                policy = build/'config/includes.chroot'/image.CONSOLE_POLICY
+                self.assertEqual(policy.read_text().splitlines(), ['[Manager]', 'CtrlAltDelBurstAction=none'])
+
+    def test_console_reboot_policy_requires_both_protections(self):
+        mask = 'lrwxrwxrwx root/root 9 squashfs-root/etc/systemd/system/ctrl-alt-del.target -> /dev/null\n'
+        policy = '[Manager]\nCtrlAltDelBurstAction=none\n'
+        image.check_console_reboot_policy(mask, policy)
+        with self.assertRaisesRegex(ValueError, 'not masked'):
+            image.check_console_reboot_policy(mask.replace('/dev/null', 'reboot.target'), policy)
+        with self.assertRaisesRegex(ValueError, 'burst policy'):
+            image.check_console_reboot_policy(mask, policy.replace('none', 'reboot-force'))
 
     def test_live_console_is_unprivileged_and_media_only(self):
         with tempfile.TemporaryDirectory() as work:

@@ -21,6 +21,7 @@ os.environ['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/b
 INPUTS = ROOT / 'packages/inputs.json'
 MENU = Path('config/hooks/live/0900-boot-menu.hook.binary')
 LIVE_CONSOLE = Path('config/includes.binary/live/eonox-console')
+CONSOLE_POLICY = 'etc/systemd/system.conf.d/80-eonox-console.conf'
 ISSUE = Path('config/includes.chroot/etc/issue')
 INSTALLER = Path('config/includes.installer')
 SPLASH = 'etc/rcS.d/S90eonox'
@@ -69,7 +70,7 @@ def manifest_inputs():
     if data.get('eonoxd_included') is not False:
         raise ValueError('This recipe supports only the OS-only milestone')
     kernel = data['kernel']
-    if not re.fullmatch('[0-9a-f]{64}', kernel.get('sha256') or ''):
+    if 'sha256' in kernel and not re.fullmatch('[0-9a-f]{64}', kernel['sha256'] or ''):
         raise ValueError('RT kernel needs a verified SHA-256 pin. See kernel/README.md.')
     return data
 
@@ -87,6 +88,13 @@ def inputs():
     path = Path(os.environ.get('EONOX_KERNEL_DEB') or ROOT/kernel['path']).resolve()
     if not path.is_file():
         raise ValueError('Missing RT kernel package. See kernel/README.md or set KERNEL_DEB when running make.')
+    # Local module signing makes each rebuild's digest specific to the builder.
+    # Only trust an explicit reference pin or the matching local build receipt.
+    if 'sha256' not in kernel:
+        cached = kernel_recipe(data).cached()
+        if cached is None:
+            raise ValueError('No verified digest for KERNEL_DEB. Build the matching kernel first.')
+        kernel.update(cached[1])
     if sha(path) != kernel['sha256']:
         raise ValueError('Kernel checksum mismatch: ' + str(path))
     verify_package(path, kernel, data['architecture'])
@@ -373,7 +381,7 @@ def build_path(value):
 def verify_payload(build):
     selected = json.loads((build/'build-inputs.json').read_text())['inputs']['kernel']
     kernel = expected_kernel(selected)
-    if selected != kernel:
+    if selected != kernel or not kernel.get('sha256'):
         raise ValueError('Staged kernel identity changed')
     packages = build/'config/packages.chroot'
     deb = packages/Path(kernel['path']).name
@@ -514,11 +522,45 @@ def check_installer(initrd, issue):
 
 def check_kernel_identity(kernel, grub):
     expected = expected_kernel(kernel)
-    if kernel != expected:
+    if kernel != expected or not kernel.get('sha256'):
         raise ValueError('ISO kernel differs from the selected RT kernel')
     default = 'GRUB_DEFAULT="gnulinux-'+expected['release']+'-advanced-${GRUB_DEVICE_UUID}"'
     if [line for line in grub.splitlines() if line.startswith('GRUB_DEFAULT=')] != [default]:
         raise ValueError('Installed GRUB default does not select the RT kernel')
+
+
+def check_recovery_kernel(kernel, records):
+    version = kernel['debian_version']
+    release = version.split('-', 1)[0] + '+deb13-amd64'
+    expected = {f'linux-image-amd64\t{version}\tamd64',
+                f'linux-image-{release}\t{version}\tamd64',
+                f"{kernel['package']}\t{kernel['version']}\tamd64"}
+    installed = {line for line in records if line.startswith('linux-image-')}
+    if installed != expected:
+        raise ValueError('Expected only the Eonox RT and Debian recovery kernels for '+version)
+    return release
+
+
+def check_live_kernels(image, squash, rt, recovery):
+    # BIOS and UEFI use the numbered files. Check them against the exact
+    # kernel binaries Debian Installer copies from the live filesystem.
+    with tempfile.TemporaryDirectory(dir=squash.parent) as tmp:
+        for number, release in enumerate((rt, recovery), 1):
+            name = f'vmlinuz{number}'
+            target = Path(tmp)/name
+            run(['xorriso', '-osirrox', 'on', '-indev', image, '-extract', '/live/'+name, target],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            installed = subprocess.check_output(['unsquashfs', '-cat', squash, 'boot/vmlinuz-'+release])
+            if target.is_symlink() or not installed or target.read_bytes() != installed:
+                raise ValueError(f'Live {name} differs from installed kernel {release}')
+
+
+def check_console_reboot_policy(listing, policy):
+    mask = 'squashfs-root/etc/systemd/system/ctrl-alt-del.target -> /dev/null'
+    if not any(line.endswith(' ' + mask) for line in listing.splitlines()):
+        raise ValueError('Ctrl+Alt+Del target is not masked')
+    if policy != (ROOT/'image/config/includes.chroot'/CONSOLE_POLICY).read_text():
+        raise ValueError('Ctrl+Alt+Del burst policy differs from the recipe')
 
 
 def inspect(value):
@@ -576,9 +618,12 @@ def inspect(value):
                 'vim', 'openssh-server', 'grub2-common', 'grub-efi-amd64-bin', 'grub-pc-bin'}
     if required - names:
         raise ValueError('Missing required packages: ' + str(required-names))
-    if '\t'.join((kernel['package'], kernel['version'], manifest['inputs']['architecture'])) not in records:
-        raise ValueError('Installed RT kernel does not match the image input')
+    recovery = check_recovery_kernel(kernel, records)
+    check_live_kernels(image, squash, kernel['release'], recovery)
     listing = output(['unsquashfs', '-ll', squash])
+    if 'squashfs-root/etc/apt/preferences.d/eonox-kernel.pref' in listing:
+        raise ValueError('Build-only recovery kernel pin found on installed system')
+    check_console_reboot_policy(listing, cat(CONSOLE_POLICY))
     if (('squashfs-root/'+str(INTEL_GRUB) in listing) != intel_sriov
             or intel_sriov and cat(str(INTEL_GRUB)) != INTEL_INPUT.read_text()):
         raise ValueError('Installed Intel SR-IOV policy does not match image manifest')
@@ -642,7 +687,8 @@ def inspect(value):
     (audit/'installer-preseed.cfg').write_text(preseed)
     (image.parent/'packages.tsv').write_text(packages)
     receipt = {'iso_sha256': sha(image), 'packages': len(names),
-               'rt_kernel_release': kernel['release'], 'acs_boot_default': selector,
+               'rt_kernel_release': kernel['release'], 'recovery_kernel_release': recovery,
+               'acs_boot_default': selector,
                'intel_sriov': intel_sriov,
                'application_absent_from_live_root': True, 'bios_uefi_entries': True,
                'hybrid_usb_system_area': True, 'interactive_disk_and_credentials': True,

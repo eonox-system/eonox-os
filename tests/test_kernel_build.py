@@ -33,7 +33,11 @@ def step(before, after):
 
 class KernelBuild(unittest.TestCase):
     def test_checked_in_recipe_matches_every_pin(self):
-        image.kernel_recipe(image.manifest_inputs())
+        data = image.manifest_inputs()
+        image.kernel_recipe(data)
+        data['kernel']['debian_version'] = '6.12.1-1'
+        with self.assertRaisesRegex(ValueError, 'same Debian version'):
+            image.kernel_recipe(data)
 
     def test_build_uses_available_cpus_unless_overridden(self):
         data = image.manifest_inputs()
@@ -124,7 +128,7 @@ binary binary-arch:
         source = sources/pins['source']
         subprocess.run(['dpkg-deb', '--root-owner-group', '--build', base/'source', source], check=True)
         pins['source_sha256'] = image.sha(source)
-        write(base/'rt/series', '# fixture\nrt.patch\n0043-Add-localversion-for-RT-release.patch\n')
+        write(base/'rt/series', '# fixture\nrt.patch\n0050-Add-localversion-for-RT-release.patch\n')
         write(base/'rt/rt.patch', step('base', 'rt'))
         rt = sources/Path(pins['rt_patch_url']).name
         archive(rt, base/'rt', 'debian/patches-rt')
@@ -151,7 +155,11 @@ binary binary-arch:
             source.unlink()
             with patch.object(recipe, 'compile', side_effect=AssertionError('unexpected rebuild')):
                 self.assertEqual(image.resolve_kernel(), (data, package))
-            with patch.dict(os.environ, EONOX_KERNEL_DEB=str(package)):
+            external = root/'external.deb'
+            shutil.copyfile(package, external)
+            with patch.dict(os.environ, EONOX_KERNEL_DEB=str(external)):
+                self.assertEqual(image.resolve_kernel(), (data, external))
+                external.write_bytes(b'changed')
                 with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
                     image.resolve_kernel()
             package.write_bytes(b'changed')

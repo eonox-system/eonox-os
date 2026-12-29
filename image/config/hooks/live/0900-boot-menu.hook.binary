@@ -2,14 +2,14 @@
 set -eu
 # Working directory is the generated binary tree. Select exact kernel files:
 # live-build's generic amd64 glob also matches the custom RT kernel.
-rt=6.12.107-eonox-rt-amd64
-standard=$(find live -maxdepth 1 -name 'vmlinuz-*-amd64' ! -name "vmlinuz-$rt" | sort -V | tail -n 1)
-test -n "$standard"
-version=${standard#live/vmlinuz-}
+rt=6.12.122-eonox-rt-amd64
+version=${rt%%-*}+deb13-amd64
+test -s "live/vmlinuz-$version"
+test -s "live/initrd.img-$version"
 link_kernel() { if [ ! "$1" -ef "$2" ]; then ln -f "$1" "$2"; fi; }
 link_kernel "live/vmlinuz-$rt" live/vmlinuz1
 link_kernel "live/initrd.img-$rt" live/initrd1.img
-link_kernel "$standard" live/vmlinuz2
+link_kernel "live/vmlinuz-$version" live/vmlinuz2
 link_kernel "live/initrd.img-$version" live/initrd2.img
 # The binary helper has already removed its temporary syslinux package. Use the
 # declared host syslinux-common input for this text-menu module.

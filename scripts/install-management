@@ -23,7 +23,7 @@ Description: Management network interface:
 Template: eonox/initial
 Type: password
 Description: Temporary Eonox web password for admin:
- Use 12 to 1024 printable ASCII characters. Choose a separate password.
+ Use 8 to 1024 printable ASCII characters. Choose a separate password.
  You will change it at first sign-in.
 
 Template: eonox/confirm
@@ -32,7 +32,7 @@ Description: Repeat the temporary Eonox web password:
 
 Template: eonox/retry
 Type: error
-Description: The two passwords must match and contain 12 to 1024 ASCII characters.
+Description: The two passwords must match and contain 8 to 1024 printable ASCII characters.
 QUESTIONS
 db_x_loadtemplatefile "$tmp/questions" eonox
 rm "$tmp/questions"
@@ -74,7 +74,7 @@ while :; do
     ask_secret eonox/initial
     first=$secret
     ask_secret eonox/confirm
-    if [ "$first" = "$secret" ] && [ "${#first}" -ge 12 ] && [ "${#first}" -le 1024 ]; then
+    if [ "$first" = "$secret" ] && [ "${#first}" -ge 8 ] && [ "${#first}" -le 1024 ]; then
         case "$first" in *[!\ -~]*) ;; *) break ;; esac
     fi
     db_fset eonox/retry seen false

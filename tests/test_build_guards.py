@@ -113,19 +113,62 @@ class BuildGuards(unittest.TestCase):
         suffix, = [line.split('"')[1] for line in config.read_text().splitlines()
                    if line.startswith('CONFIG_LOCALVERSION=')]
         self.assertEqual(suffix, '-eonox-rt-amd64')
-        release = config.name.split('-', 1)[0] + suffix
+        release = kernel['debian_version'].split('-', 1)[0] + suffix
         self.assertEqual(kernel['release'], release)
         self.assertEqual(kernel['package'], 'linux-image-'+release)
         self.assertEqual(Path(kernel['path']).name,
                          f"{kernel['package']}_{kernel['version']}_{manifest['architecture']}.deb")
         base = image.ROOT/'image/config'
+        pin = (base/'archives/eonox-kernel.pref.chroot').read_text().splitlines()
+        self.assertIn('Pin: version '+kernel['debian_version'], pin)
         self.assertIn(kernel['package'], (base/'package-lists/base.list.chroot').read_text().splitlines())
         for hook in ('0500-base-policy.hook.chroot', '0900-boot-menu.hook.binary'):
             self.assertIn('rt='+release, (base/'hooks/live'/hook).read_text().splitlines())
 
+    def test_recovery_must_match_rt_and_exclude_other_versions(self):
+        kernel = image.manifest_inputs()['kernel']
+        version = kernel['debian_version']
+        recovery = version.split('-', 1)[0] + '+deb13-amd64'
+        rt = f"{kernel['package']}\t{kernel['version']}\tamd64"
+        meta = f'linux-image-amd64\t{version}\tamd64'
+        stock = f'linux-image-{recovery}\t{version}\tamd64'
+        other = 'linux-image-6.12.1+deb13-amd64\t6.12.1-1\tamd64'
+        self.assertEqual(image.check_recovery_kernel(kernel, [rt, meta, stock]), recovery)
+        for records in ([rt, meta], [rt, meta, other], [rt, meta, stock, other],
+                        [rt, meta.replace(version, '6.12.1-1'), stock], [meta, stock]):
+            with self.assertRaisesRegex(ValueError, 'recovery'):
+                image.check_recovery_kernel(kernel, records)
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ('mksquashfs', 'unsquashfs', 'xorriso')),
+                         'requires ISO and SquashFS tools')
+    def test_live_kernel_order_matches_installed_files(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            boot, live = root/'system/boot', root/'media/live'
+            boot.mkdir(parents=True)
+            live.mkdir(parents=True)
+            for number, release in enumerate(('rt', 'recovery'), 1):
+                (boot/('vmlinuz-'+release)).write_text(release)
+                (live/f'vmlinuz{number}').write_text(release)
+            squash, iso = root/'filesystem.squashfs', root/'test.iso'
+            subprocess.run(['mksquashfs', boot.parent, squash, '-processors', '1', '-noappend'],
+                           check=True, capture_output=True)
+            subprocess.run(['xorriso', '-as', 'mkisofs', '-quiet', '-R', '-o', iso, live.parent],
+                           check=True, capture_output=True)
+            image.check_live_kernels(iso, squash, 'rt', 'recovery')
+            with self.assertRaisesRegex(ValueError, 'vmlinuz1'):
+                image.check_live_kernels(iso, squash, 'recovery', 'rt')
+            with self.assertRaisesRegex(ValueError, 'vmlinuz2'):
+                image.check_live_kernels(iso, squash, 'rt', 'rt')
+
     def test_inspection_rejects_stale_kernel_and_grub_default(self):
-        kernel = json.loads(image.INPUTS.read_text())['kernel']
+        kernel = image.manifest_inputs()['kernel']
         grub = (image.ROOT/'image'/image.BASE_GRUB).read_text()
+        with self.assertRaisesRegex(ValueError, 'ISO kernel'):
+            image.check_kernel_identity(kernel, grub)
+        kernel.update(sha256='1'*64, recipe_sha256='2'*64)
+        cache = self.enterContext(patch.object(image, 'kernel_recipe'))
+        cache.return_value.cached.return_value = (None, {'sha256': '1'*64, 'recipe_sha256': '2'*64})
         image.check_kernel_identity(kernel, grub)
         for field in ('package', 'release', 'version', 'sha256'):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'ISO kernel'):
@@ -138,6 +181,11 @@ class BuildGuards(unittest.TestCase):
             root = Path(directory)
             kernel = root/'kernel.deb'
             kernel.write_bytes(b'corrupted input')
+            with patch.dict(image.os.environ, EONOX_KERNEL_DEB=str(kernel)), \
+                    patch.object(image, 'kernel_recipe') as recipe:
+                recipe.return_value.cached.return_value = None
+                with self.assertRaisesRegex(ValueError, 'No verified digest'):
+                    image.resolve_kernel()
             inputs = root/'inputs.json'
             with patch.object(image, 'ROOT', root), patch.object(image, 'INPUTS', inputs), \
                     patch.dict(image.os.environ, EONOX_KERNEL_DEB=''):

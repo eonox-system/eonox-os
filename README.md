@@ -78,7 +78,8 @@ Use a dedicated Debian 13 amd64 builder with Debian mirror access and
 and [kernel build dependencies](kernel/README.md). The OS builds independently
 of the management application. The first build downloads the pinned Debian
 sources, applies the RT and Eonox patches and builds the kernel package.
-Later builds can use the verified package for the same recipe.
+Later builds can use the verified package for the same recipe. The RT and
+Debian recovery kernels must share the [same Debian release](kernel/README.md).
 
 Run as an ordinary user from the repository root. Assembly and cleanup of
 root-owned build files use sudo.
@@ -97,7 +98,7 @@ Keep any image you need outside the generated directories.
 | --- | --- |
 | `make kernel` | Build or verify the cached RT kernel alone. The ISO targets run this step automatically. |
 | `make iso-prepare` | Stage a fresh build without sudo or ISO assembly. |
-| `KERNEL_DEB=/absolute/path/to/kernel.deb` | Append to `make preflight`, `make iso-prepare` or `make iso` to use an external copy of the pinned package. |
+| `KERNEL_DEB=/absolute/path/to/kernel.deb` | Use a copy matching a [verified kernel digest](kernel/README.md#package-verification-and-cache). |
 | `make iso INTEL_SRIOV=1` | Enable [Intel IOMMU and PCI bus reassignment](image/README.md#choose-the-pci-boot-settings). Network interface names may change. |
 
 ### Include the management application

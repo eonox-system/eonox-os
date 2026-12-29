@@ -29,6 +29,11 @@ the temporary live filesystem. Its password is locked and it has no sudo
 access. Anyone with console access can use the shell. The installer skips
 this hook and asks you to create your own account.
 
+On the live system and installed hosts, pressing Ctrl+Alt+Del at the
+console cannot reboot the server. The image masks `ctrl-alt-del.target`
+and sets `CtrlAltDelBurstAction=none` for repeated presses. Administrators
+can still use `systemctl reboot` for a planned restart.
+
 The BIOS and UEFI install entries start the same text installer. It displays
 the EoNoX wordmark for two seconds before language selection. The installer
 still asks for storage, networking and credentials. Edit
@@ -70,8 +75,9 @@ OS-only ISO. Run Make as an ordinary user. The builder uses sudo for assembly
 and for old work trees that contain root-owned files.
 
 For an external package, set `KERNEL_DEB` on the Make command line.
-Its name, version, architecture and checksum must still match the
-manifest. Use `make iso INTEL_SRIOV=1` to enable the optional Intel policy.
+Its name, version, architecture and checksum must match the
+[verified kernel](../kernel/README.md#package-verification-and-cache).
+Use `make iso INTEL_SRIOV=1` to enable the optional Intel policy.
 The final `ISO=` line points to `dist/iso/eonox-base-trixie-amd64.iso`. Check
 `sha256sum -c SHA256SUMS` inside `dist/iso/`. To repeat the inspection,
 use `make inspect ISO=dist/iso/eonox-base-trixie-amd64.iso`.

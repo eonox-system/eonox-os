@@ -7,13 +7,15 @@ chown _apt:root /var/cache/apt/archives/partial /var/lib/apt/lists/partial
 # These operations run inside the disposable image root, never on the host.
 # The reusable kernel package can be configured before initramfs-tools itself.
 # Ensure its initrd exists after all runtime/live-boot packages are configured.
-rt=6.12.107-eonox-rt-amd64
+rt=6.12.122-eonox-rt-amd64
 if [ -s "/boot/initrd.img-$rt" ]; then
   update-initramfs -u -k "$rt"
 else
   update-initramfs -c -k "$rt"
 fi
 systemctl set-default multi-user.target
+# The manager drop-in separately disables the rapid-press forced reboot.
+systemctl mask ctrl-alt-del.target
 systemctl mask apt-daily.timer apt-daily-upgrade.timer fstrim.timer
 systemctl mask apt-daily.service apt-daily-upgrade.service
 # Debian selects a profile when TuneD is first configured. Set the appliance
