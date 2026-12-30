@@ -23,6 +23,8 @@ class BuildGuards(unittest.TestCase):
             image.stage_boot_policy(stage, False)
             issue = (stage/image.ISSUE).read_text('ascii')
             self.assertIn('Eonox', issue)
+            # Reserve ten rows for management details and login on an 80x25 console.
+            self.assertLessEqual(len(issue.splitlines()), 15)
             self.assertLessEqual(max(map(len, issue.splitlines())), 79)
             self.assertNotIn('\\', issue)  # getty escape sequences
             installer = stage/image.INSTALLER
@@ -31,12 +33,12 @@ class BuildGuards(unittest.TestCase):
             def inspect():
                 archive = subprocess.check_output(
                     ['cpio', '--quiet', '-o', '-H', 'newc'], cwd=installer,
-                    input=f'./preseed.cfg\n./eonox-banner\n./{image.SPLASH}\n'.encode())
+                    input=f'./preseed.cfg\n./eonox-banner\n./eonox-finalize\n./{image.SPLASH}\n'.encode())
                 initrd.write_bytes(gzip.compress(archive))
                 return image.check_installer(initrd, issue)
 
             self.assertEqual(inspect(), (installer/'preseed.cfg').read_text())
-            for name in ('eonox-banner', image.SPLASH):
+            for name in ('eonox-banner', 'eonox-finalize', image.SPLASH):
                 path = installer/name
                 original = path.read_bytes()
                 path.write_bytes(b'')

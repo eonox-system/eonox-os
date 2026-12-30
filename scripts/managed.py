@@ -113,7 +113,7 @@ def add_installer(job, package, sha):
     preseed = overlay/'config/includes.installer/preseed.cfg'
     if preseed.read_text().count('preseed/late_command') != 1:
         raise ValueError('Unexpected late command count')
-    change(preseed, LATE+'in-target /usr/lib/eonox/finalize-install\n', COMMAND+'\n')
+    change(preseed, LATE+'/bin/sh /eonox-finalize\n', COMMAND+'\n')
     menu = overlay/'config/hooks/live/0900-boot-menu.hook.binary'
     change(menu, ' /  OS only', ' /  Managed installer')
     for quote in ("menuentry '", 'menu label '):

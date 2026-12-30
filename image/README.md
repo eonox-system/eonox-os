@@ -27,7 +27,10 @@ Both **Live OS** entries open a local shell automatically as `live`.
 The medium runs a live-config hook that creates this unprivileged user in
 the temporary live filesystem. Its password is locked and it has no sudo
 access. Anyone with console access can use the shell. The installer skips
-this hook and asks you to create your own account.
+this hook and asks you to create your own account. On both OS-only and
+managed installations, the installer adds that account to the Debian
+`sudo` group, even when you set a root password. Use your own login
+password for `sudo`. Skipping user creation leaves group membership alone.
 
 On the live system and installed hosts, pressing Ctrl+Alt+Del at the
 console cannot reboot the server. The image masks `ctrl-alt-del.target`
@@ -35,12 +38,13 @@ and sets `CtrlAltDelBurstAction=none` for repeated presses. Administrators
 can still use `systemctl reboot` for a planned restart.
 
 The BIOS and UEFI install entries start the same text installer. It displays
-the EoNoX wordmark for two seconds before language selection. The installer
+the wide ASCII EX logo for two seconds before language selection. The installer
 still asks for storage, networking and credentials. Edit
 [`/etc/issue`](config/includes.chroot/etc/issue) to update both the installer
-and local login. Use plain ASCII that fits an 80-column terminal and avoid
-getty escape sequences. The image inspector compares the installed filesystem
-and the installer startup files with the recipe.
+and local login. Use plain ASCII without getty escape sequences. Keep the
+banner within 79 columns and 15 lines to leave room for management details
+and the login prompt on an 80×25 console. The image inspector compares the
+installed filesystem and the installer startup files with the recipe.
 
 ## Choose the PCI boot settings
 

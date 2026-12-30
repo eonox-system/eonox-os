@@ -137,6 +137,8 @@ class Installer(unittest.TestCase):
         conf.write_text("""db_get() {
     case "$1" in
         netcfg/choose_interface) RET=$NIC ;;
+        passwd/make-user) RET=true ;;
+        passwd/username) RET=operator ;;
         eonox/interface) RET=lan1 ;;
         eonox/initial|eonox/confirm) RET=$(cat "$TEST_ROOT/input") ;;
         *) exit 1 ;;
@@ -176,6 +178,7 @@ if [ "$1" = dpkg ] && [ "$2" = --install ]; then
     mkdir -p "$TEST_ROOT/target/etc/eonoxd"
     cp "$TEST_ROOT/backend.env" "$TEST_ROOT/target/etc/eonoxd/"
 fi
+if [ "$1" = /usr/lib/eonox/finalize-install ]; then test "$2" = operator; fi
 echo "$1" >> "$TEST_ROOT/calls"
 """)
         helper.chmod(0o755)
@@ -185,6 +188,9 @@ echo "$1" >> "$TEST_ROOT/calls"
         shell = shell.replace('chroot /target ', 'chroot "$TEST_ROOT/target" ')
         shell = shell.replace('/sys/class/net/', str(self.root/'nics')+'/')
         shell = shell.replace('/usr/share/debconf/confmodule', str(conf))
+        finalizer = stage/'config/includes.installer/eonox-finalize'
+        finalizer.write_text(finalizer.read_text().replace('/usr/share/debconf/confmodule', str(conf)))
+        shell = shell.replace('/bin/sh /eonox-finalize', '/bin/sh '+str(finalizer))
         def run(nic='lan1'):
             return subprocess.run(['sh', '-ec', shell], capture_output=True,
                                   env={'PATH': str(self.root)+':/usr/bin:/bin', 'TEST_ROOT': str(self.root), 'NIC': nic})
