@@ -615,6 +615,7 @@ def inspect(value):
     required = {kernel['package'], 'linux-image-amd64', 'live-config', 'live-config-systemd',
                 'passwd', 'bash',
                 'libvirt-daemon-system', 'qemu-system-x86', 'systemd-timesyncd',
+                'ovmf', 'swtpm', 'swtpm-tools',
                 'tuned', 'rt-tests', 'htop', 'tcpdump', 'net-tools', 'ethtool', 'lsof', 'curl', 'jq',
                 'debconf-i18n', 'libtext-iconv-perl', 'e2fsprogs', 'eject',
                 'vim', 'openssh-server', 'grub2-common', 'grub-efi-amd64-bin', 'grub-pc-bin'}
