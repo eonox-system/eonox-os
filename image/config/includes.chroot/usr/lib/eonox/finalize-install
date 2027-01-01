@@ -25,7 +25,7 @@ if [ "$#" -gt 0 ]; then
   in_root usermod -aG sudo "$user"
 fi
 
-# Keep only the image's signed Debian sources. Retain installer-generated files
+# Keep only the signed security feed. Retain installer-generated files
 # privately for diagnosis, outside APT's active source directories.
 test -r "$target/usr/share/keyrings/debian-archive-keyring.gpg"
 install -d -m 700 "$target/var/lib/eonox/installer-sources"
@@ -36,15 +36,9 @@ for source in "$target/etc/apt/sources.list" "$target/etc/apt/sources.list.d/"*.
   mv "$source" "$target/var/lib/eonox/installer-sources/${source##*/}"
 done
 cat > "$target/etc/apt/sources.list" <<'EOF'
-# Debian repositories are configured in sources.list.d/eonox.sources.
+# Debian security updates are configured in sources.list.d/eonox.sources.
 EOF
 cat > "$target/etc/apt/sources.list.d/eonox.sources" <<'EOF'
-Types: deb
-URIs: https://deb.debian.org/debian
-Suites: trixie trixie-updates
-Components: main non-free-firmware
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
-
 Types: deb
 URIs: https://security.debian.org/debian-security
 Suites: trixie-security

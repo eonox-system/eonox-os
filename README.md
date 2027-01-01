@@ -127,3 +127,27 @@ Run `make test` without root or a kernel package. Review changes to the
 and generated files out of Git. For installer changes, follow the
 [distribution checklist](docs/decisions/os-distribution.md#how-to-verify-a-release)
 and test BIOS, UEFI and recovery on disposable disks.
+
+## Manual security maintenance
+
+On new installations APT uses only the signed Debian 13 security archive.
+The automatic APT timers stay masked. During a maintenance window, finish
+host operations, stop guests and check console access before updating.
+
+```sh
+sudo apt update
+apt -s upgrade
+sudo apt upgrade
+```
+
+Review the proposed packages first. Updates can restart networking, SSH or
+virtualization services. The Debian recovery kernel can receive security
+revisions. GRUB still selects the separate Eonox RT entry. The RT kernel
+and management packages require trusted Eonox releases. Offline Eonox
+rollback does not reverse Debian package upgrades. Avoid running two
+package managers at once.
+
+Only fixes available in `trixie-security` are offered. Packages or dependencies
+available solely in the main Debian archive need a separate reviewed release.
+This policy applies at installation time. Existing systems retain their APT
+configuration. Changing system sources as root can override this policy.

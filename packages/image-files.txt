@@ -3,6 +3,8 @@ config/archives/eonox-kernel.pref.chroot
 config/hooks/live/0500-base-policy.hook.chroot
 config/hooks/live/0900-boot-menu.hook.binary
 config/includes.binary/live/eonox-console
+config/includes.chroot/etc/apt/apt.conf.d/99eonox-rt
+config/includes.chroot/etc/apt/preferences.d/90-eonox-managed.pref
 config/includes.chroot/etc/apt/sources.list.d/eonox.sources
 config/includes.chroot/etc/default/grub.d/60-eonox.cfg
 config/includes.chroot/etc/hostname

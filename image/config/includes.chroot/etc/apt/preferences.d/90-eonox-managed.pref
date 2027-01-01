@@ -1,0 +1,4 @@
+# Only locally supplied releases may update these packages.
+Package: linux-image-*-eonox-rt-amd64 eonoxd eonox-updater
+Pin: origin security.debian.org
+Pin-Priority: -1

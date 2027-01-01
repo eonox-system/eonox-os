@@ -651,10 +651,11 @@ def inspect(value):
             raise ValueError('Incorrect TuneD selection: ' + path)
     if '/multi-user.target.wants/tuned.service ->' not in listing:
         raise ValueError('TuneD service is not enabled')
-    sources = cat('etc/apt/sources.list.d/eonox.sources')
-    for expected in ('trixie trixie-updates', 'trixie-security', 'Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg'):
-        if expected not in sources:
-            raise ValueError('Missing installed APT source policy: '+expected)
+    for filename in ('sources.list.d/eonox.sources', 'preferences.d/90-eonox-managed.pref',
+                     'apt.conf.d/99eonox-rt'):
+        rel = 'etc/apt/' + filename
+        if cat(rel) != (ROOT/'image/config/includes.chroot'/rel).read_text():
+            raise ValueError('Incorrect installed APT policy: ' + filename)
     for item in ('irqbalance', 'cups', 'avahi-daemon', 'bluez'):
         if item in names:
             raise ValueError('Excluded daemon present: ' + item)

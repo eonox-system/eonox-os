@@ -187,7 +187,7 @@ used; package manifests do not establish bit-for-bit reproducibility. Keep
 build/boot/install/physical/latency evidence separate.
 
 The installer late command runs `/usr/lib/eonox/finalize-install` inside the
-marked target. It finalizes signed Debian trixie/updates/security sources,
+marked target. It enables only the signed Debian trixie-security feed,
 hostname `eonox`, ordered SSH key generation and installed GRUB. With an EFI
 partition mounted, it refreshes both Debian and removable boot paths and derives
 their search UUID and GRUB prefix from the target filesystem. Existing EFI
