@@ -61,8 +61,8 @@ copies verified artifacts back to your account and removes the container.
 # OS only
 scripts/docker-build iso
 
-# Complete installer with a supplied package
-scripts/docker-build iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
+# Complete installer with a directory of local packages
+scripts/docker-build iso EONOX_DEBS=../eonoxd/dist/installer
 ```
 
 The outputs are `dist/iso/eonox-base-trixie-amd64.iso` and
@@ -103,16 +103,19 @@ Keep any image you need outside the generated directories.
 
 ### Include the management application
 
-Build or obtain a trusted amd64 `eonoxd` Debian package first. From this
-repository, pass its exact path on the Make command line.
+Put the trusted Debian packages for one installation in a dedicated directory.
+Use one build per package. Include `eonoxd` for management and `eonox-updater`
+for offline updates. A verified `trusted.gpg` public keyring alongside the
+updater enables signature checks on first boot. Never include a private key.
 
 ```sh
-make iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
+make iso EONOX_DEBS=/path/to/installer
 ```
 
-The same option works with `preflight` and `iso-prepare`. The builder
-reads the version from the package. It never searches for the latest
-package or compiles application code. The complete image always goes to
+The same option works with `preflight` and `iso-prepare`. The installer takes
+every top-level `*.deb` and reads the names and versions from package metadata.
+See [Docker builds](docker/README.md#build-the-complete-installer) to prepare
+the directory automatically. The complete image always goes to
 `dist/managed/eonox-amd64.iso`. Keep that image and its manifests private.
 Verify it with `(cd dist/managed && sha256sum -c SHA256SUMS)`.
 See [managed image outputs and installation](image/README.md#managed-installer).

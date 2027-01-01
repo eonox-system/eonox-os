@@ -11,8 +11,8 @@ Usage: scripts/docker-build ACTION [NAME=value ...]
   test | preflight      Run recipe tests or check build prerequisites
   kernel                Build the RT kernel, export to dist/kernel/
   iso-prepare | iso     Stage in a disposable container or export an inspected ISO
-  app APP_DIR=PATH      Build the application package in its own checkout's dist/
-Options: EONOXD_DEB=FILE KERNEL_DEB=FILE KERNEL_INPUTS=DIR KERNEL_JOBS=N
+  app APP_DIR=PATH      Build the application and updater into APP_DIR/dist/installer/
+Options: EONOX_DEBS=DIR KERNEL_DEB=FILE KERNEL_INPUTS=DIR KERNEL_JOBS=N
          INTEL_SRIOV=0|1 ALPHA_REVISION=N~alpha
 Set EONOX_BUILDER_IMAGE to use a prebuilt image for the selected action.
 HELP
@@ -48,7 +48,27 @@ for option in "$@"; do
         app:ALPHA_REVISION=*)
             [[ $value =~ ^[0-9]+~alpha$ ]] || fail 'Expected a numeric Alpha revision followed by ~alpha'
             args+=("$option") ;;
+        iso:EONOX_DEBS=*|iso-prepare:EONOX_DEBS=*|preflight:EONOX_DEBS=*)
+            [[ $variant == iso ]] || fail 'Specify only one package input'
+            [[ -d $value && ! -L $value ]] || fail 'Expected a package directory'
+            # Bind individual files so unrelated content never enters the builder.
+            shopt -s nullglob
+            debs=("$value"/*.deb)
+            (( ${#debs[@]} )) || fail 'No *.deb files in EONOX_DEBS'
+            for i in "${!debs[@]}"; do
+                [[ -f ${debs[i]} ]] || fail 'Expected regular Debian packages'
+                bind_input "${debs[i]}" "/inputs/debs/$i.deb"
+            done
+            if [[ -e $value/trusted.gpg || -L $value/trusted.gpg ]]; then
+                [[ -f $value/trusted.gpg ]] || fail 'Expected a public keyring'
+                bind_input "$value/trusted.gpg" /inputs/debs/trusted.gpg
+            fi
+            args+=(EONOX_DEBS=/work/debs)
+            variant=managed
+            marker=installer.json
+            iso=eonox-amd64.iso ;;
         iso:EONOXD_DEB=*|iso-prepare:EONOXD_DEB=*|preflight:EONOXD_DEB=*)
+            [[ $variant == iso ]] || fail 'Specify only one package input'
             [[ -f $value ]] || fail 'Expected an application package'
             bind_input "$value" /inputs/eonoxd.deb
             args+=(EONOXD_DEB=/work/eonoxd.deb)
@@ -178,8 +198,29 @@ if [[ $action == app ]]; then
     packages=("$tmp/export"/eonoxd_*_amd64.deb)
     [[ ${#packages[@]} == 1 && -f ${packages[0]} && ! -L ${packages[0]} ]] ||
         fail 'Expected one application package'
-    mv -fT -- "${packages[0]}" "$dist/${packages[0]##*/}"
-    echo "EONOXD_DEB=$dist/${packages[0]##*/}"
+    updaters=("$tmp/export"/eonox-updater_*_amd64.deb)
+    [[ ${#updaters[@]} == 1 && -s ${updaters[0]} && ! -L ${updaters[0]} ]] ||
+        fail 'Expected one updater package'
+    # Refresh the stable names without overwriting previously archived builds.
+    out=$dist/installer
+    [[ ! -L $out ]] || fail 'Refusing a linked installer directory'
+    mkdir -p "$out"
+    for package in "${packages[0]}" "${updaters[0]}"; do
+        name=${package##*/}
+        [[ -s $package && -f $package ]] || fail 'Empty package'
+        [[ ! -d $out/${name%%_*}.deb ]] || fail 'Unexpected directory in installer output'
+        if [[ ! -e $dist/$name && ! -L $dist/$name ]]; then
+            cp --reflink=auto -- "$package" "$tmp/$name"
+            mv -T -- "$tmp/$name" "$dist/$name"
+        else
+            echo "Keeping existing archive $name. Use the installer directory for this build." >&2
+        fi
+    done
+    for package in "${packages[0]}" "${updaters[0]}"; do
+        name=${package##*/}
+        mv -fT -- "$package" "$out/${name%%_*}.deb"
+    done
+    echo "EONOX_DEBS=$out"
 else
     [[ -f $tmp/export/$marker && -f $tmp/export/SHA256SUMS ]] || fail 'Missing export metadata'
     if [[ $action == iso ]]; then

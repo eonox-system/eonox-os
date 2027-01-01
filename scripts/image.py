@@ -59,7 +59,7 @@ def forbidden_image_paths(listing):
     # OS helpers live in /usr/lib/eonox; the application owns /usr/lib/eonoxd.
     # Match complete path components rather than rejecting the shared prefix.
     directories = [root + name for root in ('/usr/lib/', '/etc/', '/var/lib/')
-                   for name in ('eonoxd', 'virtmd', 'vmplatform')]
+                   for name in ('eonoxd', 'eonox-updater', 'virtmd', 'vmplatform')]
     if any(re.search(re.escape(path) + r'(?:/|\s|$)', listing) for path in directories):
         return True
     return bool(re.search(r'/(?:(?:eonoxd|virtmd|vmplatform)(?:-agent)?\.service|x710_noari\.ko(?:\.(?:xz|zst|gz))?)(?:\s|$)', listing))
@@ -460,7 +460,7 @@ def assemble(path):
                'intel_sriov': json.loads((path/'build-inputs.json').read_text())['intel_sriov'],
                'seconds': round(time.monotonic()-start, 2),
                'eonoxd_in_live_root': False,
-               'installer_payload': (path/'config/includes.binary/eonox/eonoxd.deb').is_file()}
+               'installer_payload': (path/'config/includes.binary/eonox').is_dir()}
     (path/'build-complete.json').write_text(json.dumps(receipt, indent=2)+'\n')
     print(json.dumps(receipt, indent=2), flush=True)
     return image
@@ -610,7 +610,7 @@ def inspect(value):
             records.append('\t'.join(fields[key] for key in ('Package', 'Version', 'Architecture')))
     packages = '\n'.join(sorted(records))+'\n'
     names = {line.split('\t')[0].split(':')[0] for line in packages.splitlines()}
-    if {'eonoxd', 'virtmd', 'vmplatform'} & names:
+    if {'eonoxd', 'eonox-updater', 'virtmd', 'vmplatform'} & names:
         raise ValueError('Application package present')
     required = {kernel['package'], 'linux-image-amd64', 'live-config', 'live-config-systemd',
                 'passwd', 'bash',
@@ -708,7 +708,9 @@ def public_inspect(image):
     path = Path(image).resolve()
     if not path.is_file() or not path.is_relative_to(ROOT/'dist'):
         raise ValueError('Expected an ISO file under dist')
-    files = output(['xorriso', '-indev', path, '-find', '/', '-name', 'eonoxd*.deb'],
+    files = output(['xorriso', '-indev', path, '-find', '/', '(',
+                    '-name', 'eonoxd*.deb', '-o', '-name', 'eonox-updater*.deb',
+                    '-o', '-wholename', '/eonox/*', ')'],
                    stderr=subprocess.DEVNULL)
     if files.strip():
         raise ValueError('Management package present on public media')

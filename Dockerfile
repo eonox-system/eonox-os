@@ -12,6 +12,8 @@ ENTRYPOINT ["/usr/local/bin/eonox-build"]
 
 # Optional, independent packaging target. No Go tools in the OS builder.
 FROM tools AS app
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=golang:1.26-trixie /usr/local/go /usr/local/go
 ENV PATH="/usr/local/go/bin:${PATH}" GOTOOLCHAIN=local
 
@@ -21,7 +23,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
         libssl-dev openssl patch pkgconf rsync xz-utils zstd \
         apt-utils bzip2 debian-archive-keyring debootstrap dosfstools file \
         grub-efi-amd64-bin grub-pc-bin isolinux live-build=1:20250505+deb13u1 \
-        mtools python3 squashfs-tools sudo syslinux-common wget xorriso \
+        mtools python3 gpg squashfs-tools sudo syslinux-common wget xorriso \
     && rm -rf /var/lib/apt/lists/* \
     && printf '%s\n' 'Defaults:builder env_keep += "EONOX_CONTAINER"' \
         'builder ALL=(root) NOPASSWD: /usr/bin/python3 * _assemble *' >/etc/sudoers.d/eonox \

@@ -13,7 +13,7 @@ export HOME=/home/builder
 tar -C /src -cf - . | "${as_builder[@]}" tar --no-same-owner -xf -
 if [[ $action == app ]]; then
     install -d -o builder -g builder /home/builder/go
-    exec "${as_builder[@]}" make alpha "$@"
+    exec "${as_builder[@]}" make alpha updater-deb "$@"
 fi
 install -d -o builder -g builder /work/downloads /work/build /work/build/downloads
 for input in kernel.deb eonoxd.deb; do
@@ -21,6 +21,13 @@ for input in kernel.deb eonoxd.deb; do
         install -o builder -g builder -m 0600 "/inputs/$input" "/work/$input"
     fi
 done
+if [[ -d /inputs/debs ]]; then
+    install -d -o builder -g builder -m 0700 /work/debs
+    for input in /inputs/debs/*.deb /inputs/debs/trusted.gpg; do
+        [[ -f $input ]] || continue
+        install -o builder -g builder -m 0600 "$input" /work/debs/
+    done
+fi
 if [[ -d /inputs/sources ]]; then
     install -d -o builder -g builder /work/sources
     for archive in /inputs/sources/*.deb /inputs/sources/*.tar.xz; do

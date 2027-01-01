@@ -4,12 +4,51 @@ set -eu
 test -f /target/usr/share/eonox/build-inputs.json
 test ! -e /target/var/lib/eonox/installation-finalized
 test ! -e /target/etc/eonoxd
-test -f /cdrom/eonox/eonoxd.deb
 tmp=$(mktemp -d /target/var/tmp/eonox.XXXXXX)
-trap 'rm -f "$tmp/eonoxd.deb" "$tmp/questions"; rmdir "$tmp"' EXIT
-cp /cdrom/eonox/eonoxd.deb "$tmp/eonoxd.deb"
-target_pkg=${tmp#/target}/eonoxd.deb
-in-target /bin/sh -ec 'echo "@SHA256@  $1" | sha256sum -c -' verify "$target_pkg"
+cleanup() {
+    rm -f "$tmp"/*.deb "$tmp/trusted.gpg" "$tmp/SHA256SUMS" "$tmp/questions" "$tmp/empty.list"
+    rm -rf "$tmp/lists"
+    rmdir "$tmp"
+}
+trap cleanup EXIT
+cat > "$tmp/SHA256SUMS" <<'CHECKSUMS'
+@SHA256SUMS@
+CHECKSUMS
+# Only copy entries in the initrd manifest. Never glob untrusted media.
+while read -r hash file; do
+    test -f "/cdrom/eonox/$file"
+    cp "/cdrom/eonox/$file" "$tmp/$file"
+done < "$tmp/SHA256SUMS"
+target_tmp=${tmp#/target}
+in-target /bin/sh -ec 'cd "$1"; sha256sum --strict -c SHA256SUMS' verify "$target_tmp"
+
+install_packages() {
+    /bin/sh /eonox-finalize
+    in-target /bin/sh -ec '
+        cd "$1"
+        export DEBIAN_FRONTEND=noninteractive
+        # APT needs local file acquisition. Give it empty sources and indexes.
+        mkdir lists
+        : > empty.list
+        apt-get -y --no-remove --no-install-recommends \
+            -o Dir::Etc::sourcelist="$1/empty.list" -o Dir::Etc::sourceparts="$1/lists" \
+            -o Dir::State::lists="$1/lists" install "$1"/*.deb
+        for file in ./*.deb; do
+            name=$(dpkg-deb -f "$file" Package)
+            version=$(dpkg-deb -f "$file" Version)
+            dpkg-query -s "$name" | grep -Fxq "Status: install ok installed"
+            dpkg-query -s "$name" | grep -Fxq "Version: $version"
+        done
+        if [ -f trusted.gpg ]; then
+            install -D -o root -g root -m 0644 trusted.gpg /etc/eonox-updater/trusted.gpg
+        fi
+    ' install "$target_tmp"
+}
+
+if [ ! -f "$tmp/eonoxd.deb" ]; then
+    install_packages
+    exit 0
+fi
 # Use the NIC selected by Debian Installer. Never guess between adapters.
 . /usr/share/debconf/confmodule
 # Ask before finalizing the disk. Keep secrets out of preseed, argv and logs.
@@ -81,8 +120,7 @@ while :; do
     db_input critical eonox/retry
     db_go
 done
-/bin/sh /eonox-finalize
-in-target dpkg --install "$target_pkg"
+install_packages
 in-target dpkg --verify eonoxd
 in-target /bin/sh -ec 'test -x /usr/lib/eonoxd/eonoxd && test -x /usr/lib/eonoxd/hostd'
 

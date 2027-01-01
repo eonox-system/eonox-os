@@ -90,44 +90,57 @@ application packages on public media.
 
 ## Managed installer
 
-Supply a trusted local package explicitly. It will run with installation
-privileges on the target. An on-media digest detects changes to the package
-but cannot authenticate its publisher. Keep managed images, packages,
-temporary directories and inspection records private.
+Choose a dedicated folder containing the packages to install. Each package
+can execute scripts as root on the target. Authenticate all inputs before
+building. An on-media digest detects changes but cannot identify a trusted
+publisher. Keep the inputs, combined image and inspection records private.
 
 ```sh
-deb=/absolute/path/to/eonoxd.deb
-make preflight EONOXD_DEB="$deb" &&
-make iso EONOXD_DEB="$deb"
+debs=/path/to/installer
+make preflight EONOX_DEBS="$debs" &&
+make iso EONOX_DEBS="$debs"
 ```
 
-Use `make iso-prepare EONOXD_DEB="$deb"` to stage only. Add
-`INTEL_SRIOV=1` to either installer variant for the optional PCI policy.
-Relative package paths start at the OS repository root, including with
-`make -C`. The package must be a regular file. Passing an empty value or
-setting it only in the environment is an error.
+Use `make iso-prepare EONOX_DEBS="$debs"` to stage only. Add `INTEL_SRIOV=1`
+for the optional PCI policy. Relative Make paths start at the OS repository
+root. Passing an empty value or setting it only in the environment is an
+error. The older `EONOXD_DEB=file` accepts a single daemon package for
+compatibility. Choose one option per invocation.
 
-The [managed builder](../scripts/managed.py) checks the package identity,
-amd64 architecture, required executables, both static TuneD profiles and
-the managed IRQ helper. It uses the same kernel builder and live-build
-recipe as the base image. The package stays outside the live filesystem.
-The builder checks the finished media against the supplied package digest
-and the [installer script](../scripts/install-management) before export.
+- The builder reads ordinary, non-hidden `*.deb` files directly in the folder.
+  Subdirectories and unrelated files are ignored. Symlinks, duplicate package
+  names, empty selections and unsupported architectures fail validation.
+  Use `amd64` or `all`. Include dependencies missing from the base image.
+- Include `eonoxd` for management. The builder checks its amd64 architecture,
+  executables, static TuneD profiles and managed IRQ helper. Without it the
+  installer skips management questions and installs only the selected extras.
+- Include `eonox-updater` together with `eonoxd` for offline updates. Optionally
+  add the verified **public** keyring as `trusted.gpg` (binary `gpg --export`,
+  at most 1 MiB). The native builder needs GnuPG for this check. The installer
+  places the keyring at `/etc/eonox-updater/trusted.gpg`. If omitted, provision
+  the key separately before using the updater. Never put signing keys here.
+
+The [managed builder](../scripts/managed.py) keeps local packages outside
+the live filesystem. It compares all payload hashes and the installer script
+with the finished ISO and simulates offline dependency resolution against
+the live package database before export. On the target, the installer
+checks the entire manifest before installing packages from local files.
+It checks each installed version. No online repository is needed for this step.
 
 The complete installer always goes to `dist/managed/eonox-amd64.iso`
 in this OS checkout, regardless of the package location. Each full managed
 build replaces `dist/managed/` and old `build/managed-*` jobs. It retains
-`build/downloads/`, the input package and the OS-only export in `dist/iso/`.
+`build/downloads/`, the input folder and the OS-only export in `dist/iso/`.
 The package directory is only an input. Keep the package outside generated
 job and export directories.
 
 Run `(cd dist/managed && sha256sum -c SHA256SUMS)` to check the ISO.
-The adjacent `installer.json` records the application
-version and digest. `live-packages.tsv` covers the base filesystem only.
+The adjacent `installer.json` records package names, architectures, versions
+and digests, including a digest for the public keyring when supplied. `live-packages.tsv` covers the base filesystem only.
 
-Choose **Install Eonox with management**, select the management interface
-and set a temporary web password. Debian Installer verifies the package,
-finalizes the OS, installs the package offline and enables LAN management.
+With `eonoxd` included, choose **Install Eonox with management**, select the management interface
+and set a temporary web password. Debian Installer verifies the files,
+finalizes the OS, installs the packages offline and enables LAN management.
 After first boot use the HTTPS address on the console. Check the certificate
 fingerprint there before signing in as `admin` and changing the password.
 

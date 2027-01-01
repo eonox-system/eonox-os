@@ -8,11 +8,20 @@ export KERNEL_INPUTS KERNEL_JOBS
 IMAGE = $(PYTHON) -B scripts/image.py
 # Require a deliberate opt-in for each build. Never discover a package implicitly.
 INSTALLER = $(IMAGE)
-ifeq ($(origin EONOXD_DEB),command line)
+ifneq ($(origin EONOX_DEBS),undefined)
+ifneq ($(origin EONOX_DEBS),command line)
+$(error Pass EONOX_DEBS on the make command line)
+endif
+ifneq ($(origin EONOXD_DEB),undefined)
+$(error Choose either EONOX_DEBS or the legacy EONOXD_DEB)
+endif
+export EONOX_DEBS
+INSTALLER = $(PYTHON) -B scripts/managed.py
+else ifeq ($(origin EONOXD_DEB),command line)
 export EONOXD_DEB
 INSTALLER = $(PYTHON) -B scripts/managed.py
 else ifneq ($(origin EONOXD_DEB),undefined)
-$(error Pass EONOXD_DEB on the make command line, not through the environment)
+$(error Pass EONOXD_DEB on the make command line)
 endif
 OPTIONS = $(if $(filter 1,$(INTEL_SRIOV)),--intel-sriov)
 

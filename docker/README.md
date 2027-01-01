@@ -10,24 +10,37 @@ are needed by the launcher.
 
 ## Build the complete installer
 
-If you have the application package, pass its exact path directly.
+Use a dedicated folder of trusted Debian packages. The ISO command stays
+the same as package versions change. To build both management packages
+from a separate application checkout, run
 
 ```sh
-scripts/docker-build iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
+scripts/docker-build app APP_DIR=../eonoxd
+```
+
+This runs the application's `alpha` and `updater-deb` targets. The launcher
+keeps versioned packages in the application checkout's `dist/` and refreshes
+`dist/installer/eonoxd.deb` and `dist/installer/eonox-updater.deb`. Specify
+`ALPHA_REVISION` on the app command when assigning a new development version.
+Existing versioned archives stay untouched on a rebuild. Preserve the
+exact packages deployed to hosts for rollback.
+
+For updates to work from first boot, put the independently verified public
+update keyring in the same folder as `trusted.gpg`. Use a binary public
+export. Keep the signing key outside the build. Without the public key the
+updater installs but needs separate trust setup before accepting updates.
+
+```sh
+scripts/docker-build preflight EONOX_DEBS=../eonoxd/dist/installer &&
+scripts/docker-build iso EONOX_DEBS=../eonoxd/dist/installer
 (cd dist/managed && sha256sum -c SHA256SUMS)
 ```
 
-With a separate application checkout, build the package first. The following
-example uses Alpha 251. Change the revision and filename together.
-
-```sh
-scripts/docker-build app APP_DIR=../eonoxd ALPHA_REVISION=251~alpha &&
-scripts/docker-build iso EONOXD_DEB=../eonoxd/dist/eonoxd_0.1.0-251~alpha_amd64.deb
-```
-
-The first command prints `EONOXD_DEB=` with the actual host path. Only that
-package goes into the second job. The OS builder automatically resolves the
-patched RT kernel. Keep the application, complete ISO and manifests private.
+You can supply any dedicated directory instead. Every top-level `*.deb` is
+installed, including additional local dependencies. Keep a single version of
+each package. Avoid pointing to an archive of old builds. See [installer input
+checks](../image/README.md#managed-installer). The OS builder automatically
+resolves the patched RT kernel. Keep the complete ISO and manifests private.
 
 ## Build the OS independently
 
@@ -40,11 +53,11 @@ scripts/docker-build iso
 | --- | --- |
 | `image` or `app-image` | Build only the OS or Go packaging tool image |
 | `test` | Run the OS and installer tests |
-| `preflight` | Check the toolchain, kernel inputs and optional application package |
+| `preflight` | Check the toolchain, kernel inputs and optional local packages |
 | `kernel` | Export a verified kernel to `dist/kernel/` and cache it for ISO jobs |
 | `iso-prepare` | Validate and stage the selected recipe in a disposable container |
 | `iso` | Export `dist/iso/eonox-base-trixie-amd64.iso` |
-| `iso EONOXD_DEB=...` | Export `dist/managed/eonox-amd64.iso` |
+| `iso EONOX_DEBS=...` | Export `dist/managed/eonox-amd64.iso` |
 
 Kernel compilation automatically uses all logical CPUs reported by `nproc`
 inside the container. Use `KERNEL_JOBS=4` to override the job count,

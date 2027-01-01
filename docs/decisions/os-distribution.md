@@ -2,7 +2,7 @@
 
 The default image installs a Debian host for Linux virtualization. It must
 build from this repository alone. The optional [managed installer](../../image/README.md#managed-installer)
-accepts a separately built package through `EONOXD_DEB`. Only installer
+accepts a directory of separately built packages through `EONOX_DEBS`. Only installer
 integration belongs here. Keep application code, binaries and combined media
 out of the public tree and public releases. The checklist below covers
 the OS-only image.
