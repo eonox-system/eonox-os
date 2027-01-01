@@ -127,6 +127,11 @@ class BuildGuards(unittest.TestCase):
         for hook in ('0500-base-policy.hook.chroot', '0900-boot-menu.hook.binary'):
             self.assertIn('rt='+release, (base/'hooks/live'/hook).read_text().splitlines())
 
+    def test_guest_firmware_and_tpm_packages(self):
+        packages = (image.ROOT/'image/config/package-lists/base.list.chroot').read_text().splitlines()
+        for package in ('ovmf', 'swtpm', 'swtpm-tools'):
+            self.assertIn(package, packages)
+
     def test_recovery_must_match_rt_and_exclude_other_versions(self):
         kernel = image.manifest_inputs()['kernel']
         version = kernel['debian_version']

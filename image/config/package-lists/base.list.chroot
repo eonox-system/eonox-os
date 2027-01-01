@@ -50,6 +50,8 @@ libvirt-daemon-driver-qemu
 qemu-system-x86
 qemu-utils
 ovmf
+swtpm
+swtpm-tools
 firmware-linux-free
 firmware-misc-nonfree
 firmware-realtek
