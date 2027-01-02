@@ -108,6 +108,11 @@ Use one build per package. Include `eonoxd` for management and `eonox-updater`
 for offline updates. A verified `trusted.gpg` public keyring alongside the
 updater enables signature checks on first boot. Never include a private key.
 
+When both packages are present, the installer also keeps one verified copy of
+the installed management package and its checksum in the updater’s root-only
+storage. Updater 1.2 and later can use it for the first rollback when an
+offline application update skips releases. Allow space for that extra package.
+
 ```sh
 make iso EONOX_DEBS=/path/to/installer
 ```

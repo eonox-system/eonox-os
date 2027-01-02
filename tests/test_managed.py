@@ -237,7 +237,7 @@ class Installer(unittest.TestCase):
         stage, _ = self.stage()
         (stage/build.PAYLOAD/'unlisted.deb').write_bytes(b'ignore')
         # Run the reviewed shell logic against a private directory. Only the
-        # hash verification runs for real. No system installer is used.
+        # hash verification and rollback cache run for real.
         target = self.root/'target'
         (target/'usr/share/eonox').mkdir(parents=True)
         (target/'usr/share/eonox/build-inputs.json').write_text('{}')
@@ -285,6 +285,10 @@ if [ "$1" = /bin/sh ] && [ "$#" = 5 ] && [ "$4" = verify ]; then
     cd "$TEST_ROOT/target"
     exec /bin/sh -ec "$3" verify ".$5"
 fi
+if [ "$1" = /bin/sh ] && [ "$#" = 5 ] && [ "$4" = retain ]; then
+    mkdir -p "$TEST_ROOT/target/var/lib/eonox-updater/private"
+    exec /bin/sh -ec "$3" retain "$TEST_ROOT/target$5"
+fi
 if [ "$1" = /bin/sh ] && [ "$#" = 5 ] && [ "$4" = install ]; then
     cd "$TEST_ROOT/target$5"
     test -f eonoxd.deb
@@ -302,6 +306,7 @@ echo "$1" >> "$TEST_ROOT/calls"
         helper.chmod(0o755)
         shell = (stage/build.INSTALL).read_text().replace('/target/', str(target)+'/')
         shell = shell.replace('#/target}', '#'+str(target)+'}')
+        shell = shell.replace('dest=/var/lib/', 'dest="$TEST_ROOT"/target/var/lib/')
         shell = shell.replace('/cdrom/', str(stage/'config/includes.binary')+'/')
         shell = shell.replace('chroot /target ', 'chroot "$TEST_ROOT/target" ')
         shell = shell.replace('/sys/class/net/', str(self.root/'nics')+'/')
@@ -329,6 +334,12 @@ echo "$1" >> "$TEST_ROOT/calls"
             self.assertNotIn('-listen 127.0.0.1', env.read_text())
             self.assertIn('AF_NETLINK', (target/'etc/systemd/system/eonoxd.service.d/management-interface.conf').read_text())
             self.assertEqual(calls.read_text().splitlines()[:2], ['/usr/lib/eonox/finalize-install', 'apt-get'])
+            retained = target/'var/lib/eonox-updater/private/initial'
+            self.assertEqual(retained.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((retained/'eonoxd.deb').stat().st_mode & 0o777, 0o600)
+            self.assertEqual((retained/'eonoxd.deb').read_bytes(), self.deb.read_bytes())
+            self.assertEqual((retained/'sha256').read_text().strip(), image.sha(self.deb))
+            shutil.rmtree(retained)
             calls.unlink()
             env.unlink()
             env.parent.rmdir()

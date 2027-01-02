@@ -124,6 +124,21 @@ install_packages
 in-target dpkg --verify eonoxd
 in-target /bin/sh -ec 'test -x /usr/lib/eonoxd/eonoxd && test -x /usr/lib/eonoxd/hostd'
 
+# Keep the installer-verified package for the first offline rollback. The
+# updater owns the private directory. Never use an arbitrary APT cache entry.
+if [ -f "$tmp/eonox-updater.deb" ]; then
+    in-target /bin/sh -ec '
+        cd "$1"
+        umask 077
+        dest=/var/lib/eonox-updater/private/initial
+        mkdir "$dest"
+        install -m 0600 eonoxd.deb "$dest/eonoxd.deb"
+        expected=$(grep -F "  eonoxd.deb" SHA256SUMS)
+        (cd "$dest" && printf "%s\n" "$expected" | sha256sum --strict -c -)
+        printf "%s\n" "${expected%% *}" > "$dest/sha256"
+    ' retain "$target_tmp"
+fi
+
 # Only the managed installer opts in. A missing verifier must never enable
 # the standalone package's shared first-login password on the LAN.
 printf '%s' "$first" | chroot /target /usr/sbin/runuser -u eonoxd -- /usr/lib/eonoxd/eonoxd init-installer-admin
