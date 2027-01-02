@@ -61,8 +61,8 @@ copies verified artifacts back to your account and removes the container.
 # OS only
 scripts/docker-build iso
 
-# Complete installer with a supplied package
-scripts/docker-build iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
+# Complete installer with a directory of local packages
+scripts/docker-build iso EONOX_DEBS=../eonoxd/dist/installer
 ```
 
 The outputs are `dist/iso/eonox-base-trixie-amd64.iso` and
@@ -103,16 +103,24 @@ Keep any image you need outside the generated directories.
 
 ### Include the management application
 
-Build or obtain a trusted amd64 `eonoxd` Debian package first. From this
-repository, pass its exact path on the Make command line.
+Put the trusted Debian packages for one installation in a dedicated directory.
+Use one build per package. Include `eonoxd` for management and `eonox-updater`
+for offline updates. A verified `trusted.gpg` public keyring alongside the
+updater enables signature checks on first boot. Never include a private key.
+
+When both packages are present, the installer also keeps one verified copy of
+the installed management package and its checksum in the updater’s root-only
+storage. Updater 1.2 and later can use it for the first rollback when an
+offline application update skips releases. Allow space for that extra package.
 
 ```sh
-make iso EONOXD_DEB=/absolute/path/to/eonoxd.deb
+make iso EONOX_DEBS=/path/to/installer
 ```
 
-The same option works with `preflight` and `iso-prepare`. The builder
-reads the version from the package. It never searches for the latest
-package or compiles application code. The complete image always goes to
+The same option works with `preflight` and `iso-prepare`. The installer takes
+every top-level `*.deb` and reads the names and versions from package metadata.
+See [Docker builds](docker/README.md#build-the-complete-installer) to prepare
+the directory automatically. The complete image always goes to
 `dist/managed/eonox-amd64.iso`. Keep that image and its manifests private.
 Verify it with `(cd dist/managed && sha256sum -c SHA256SUMS)`.
 See [managed image outputs and installation](image/README.md#managed-installer).
@@ -124,3 +132,27 @@ Run `make test` without root or a kernel package. Review changes to the
 and generated files out of Git. For installer changes, follow the
 [distribution checklist](docs/decisions/os-distribution.md#how-to-verify-a-release)
 and test BIOS, UEFI and recovery on disposable disks.
+
+## Manual security maintenance
+
+On new installations APT uses only the signed Debian 13 security archive.
+The automatic APT timers stay masked. During a maintenance window, finish
+host operations, stop guests and check console access before updating.
+
+```sh
+sudo apt update
+apt -s upgrade
+sudo apt upgrade
+```
+
+Review the proposed packages first. Updates can restart networking, SSH or
+virtualization services. The Debian recovery kernel can receive security
+revisions. GRUB still selects the separate Eonox RT entry. The RT kernel
+and management packages require trusted Eonox releases. Offline Eonox
+rollback does not reverse Debian package upgrades. Avoid running two
+package managers at once.
+
+Only fixes available in `trixie-security` are offered. Packages or dependencies
+available solely in the main Debian archive need a separate reviewed release.
+This policy applies at installation time. Existing systems retain their APT
+configuration. Changing system sources as root can override this policy.

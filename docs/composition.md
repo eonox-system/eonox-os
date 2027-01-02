@@ -19,7 +19,7 @@ flowchart TD
     stage --> assemble["Debian live-build<br/>lb build"]
     debian["Debian packages<br/>including the matching recovery kernel"] --> assemble
     assemble --> media["Hybrid BIOS and UEFI ISO<br/>Live filesystem and text installer"]
-    deb["Optional eonoxd.deb"] -. Installer payload only .-> assemble
+    deb["Optional package directory<br/>EONOX_DEBS"] -. Installer payload only .-> assemble
     media --> inspect["Inspect packages, kernels,<br/>boot menus and installer"]
     inspect -->|Default| base["OS-only ISO<br/>dist/iso/"]
     inspect -->|With verified payload| managed["Managed ISO<br/>dist/managed/"]
@@ -52,13 +52,13 @@ flowchart TD
    The inspector generates `packages.tsv` from the final live system's
    package database, including dependencies and installed versions.
 
-For a [managed ISO](../image/README.md#managed-installer), build the
-application package first. Pass it to `make iso EONOXD_DEB=...` in this
-repository. The OS builder stages a fresh recipe with the package on the
-medium and its checksum in the installer. It exports the complete image
-to `dist/managed/eonox-amd64.iso`. Both variants use the same OS
+For a [managed ISO](../image/README.md#managed-installer), put the daemon,
+updater and any additional Debian packages in one folder. Pass the folder to
+`make iso EONOX_DEBS=...` in this repository. The OS builder stages a fresh
+recipe with each package on the medium and its checksum in the installer.
+It exports the complete image to `dist/managed/eonox-amd64.iso`. Both variants use the same OS
 recipe. Neither takes an existing ISO as input. The managed installer
-adds the application to the target disk after OS finalization.
+installs the selected packages on the target disk after OS finalization.
 
 > [!IMPORTANT]
 > A full `make iso` removes the selected variant's previous export and old jobs **before**

@@ -41,6 +41,7 @@ if command == 'cp':
     out = Path(args[1])
     if name == 'dist':
         (out/'eonoxd_1-2~alpha_amd64.deb').write_bytes(b'pkg')
+        (out/'eonox-updater_1-1_amd64.deb').write_bytes(b'updater')
     else:
         file = {'managed':'eonox-amd64.iso', 'iso':'eonox-base-trixie-amd64.iso',
                 'kernel':'linux-image-fixture.deb'}[name]
@@ -111,6 +112,25 @@ class DockerBuild(unittest.TestCase):
             self.assertEqual(path.stat().st_uid, os.getuid())
         self.assertEqual(self.deb.read_bytes(), b'input')
 
+    def test_folder_mounts_only_selected_regular_files(self):
+        folder = self.base/'package inputs'
+        folder.mkdir()
+        option = 'EONOX_DEBS='+str(folder)
+        self.assertEqual(self.invoke('iso', option, success=False), [])
+        for name in ('daemon.deb', 'other package.deb', 'trusted.gpg', 'ignore.txt'):
+            (folder/name).write_bytes(b'input')
+        for action in ('preflight', 'iso-prepare', 'iso'):
+            create = self.invoke(action, option)[1]
+            self.assertIn('EONOX_DEBS=/work/debs', create)
+            mounts = [v for v in create if ':/inputs/debs/' in v]
+            self.assertEqual(len(mounts), 3)
+            self.assertTrue(all(v.endswith(':ro') for v in mounts))
+            self.assertNotIn('ignore.txt', str(create))
+        self.assertTrue((self.dist/'managed/eonox-amd64.iso').exists())
+        self.assertEqual(self.invoke('iso', option, 'EONOXD_DEB='+str(self.deb), success=False), [])
+        (folder/'linked.deb').symlink_to(self.deb)
+        self.assertEqual(self.invoke('iso', option, success=False), [])
+
     def test_failures_never_publish_partial_or_leave_stale_output(self):
         for failure in ('start', 'run', 'build', 'cp', 'checksum'):
             self.invoke('iso')
@@ -157,6 +177,14 @@ class DockerBuild(unittest.TestCase):
         self.assertNotIn(str(self.root), str(cmds[1]))
         self.invoke(*opts, failure='run', success=False)
         self.assertEqual((app/'dist/eonoxd_1-2~alpha_amd64.deb').read_bytes(), b'pkg')
+        self.assertEqual((app/'dist/installer/eonoxd.deb').read_bytes(), b'pkg')
+        self.assertEqual((app/'dist/installer/eonox-updater.deb').read_bytes(), b'updater')
+        archive = app/'dist/eonoxd_1-2~alpha_amd64.deb'
+        archive.write_bytes(b'old release')
+        (app/'dist/installer/eonoxd.deb').write_bytes(b'stale')
+        self.invoke(*opts)
+        self.assertEqual(archive.read_bytes(), b'old release')
+        self.assertEqual((app/'dist/installer/eonoxd.deb').read_bytes(), b'pkg')
 
     def test_invalid_inputs_and_concurrent_build_do_not_delete_output(self):
         self.invoke('iso')

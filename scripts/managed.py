@@ -1,4 +1,4 @@
-"""Compose an offline installer from the OS recipe and a supplied application package."""
+"""Compose an offline installer from the OS recipe and a directory of local packages."""
 import argparse
 import gzip
 import importlib.util
@@ -12,10 +12,11 @@ import tarfile
 import tempfile
 
 import image
+import installer_packages
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-PACKAGE = 'config/includes.binary/eonox/eonoxd.deb'
+PAYLOAD = Path('config/includes.binary/eonox')
 INSTALL = 'config/includes.installer/eonox-install'
 LATE = 'd-i preseed/late_command string '
 COMMAND = LATE + '/bin/sh /eonox-install'
@@ -53,17 +54,18 @@ def change(path, old, new):
     path.write_text(text.replace(old, new))
 
 
-def check_package(package):
-    if package.is_symlink() or not package.is_file():
-        raise ValueError('Expected a regular eonoxd package')
-    digest = image.sha(package)
-    for key, expected in [('Package', 'eonoxd'), ('Architecture', 'amd64')]:
-        if image.output(['dpkg-deb', '-f', package, key]).strip() != expected:
-            raise ValueError('Wrong package ' + key)
-    version = image.output(['dpkg-deb', '-f', package, 'Version']).strip()
-    image.run(['dpkg', '--validate-version', version])
-    check_contents(package)
-    return version, digest
+def check_packages(path, *, single=False):
+    payload = installer_packages.select(path, single=single)
+    if 'eonoxd' in payload.packages:
+        check_contents(payload.packages['eonoxd'].source)
+    for pkg in payload.packages.values():
+        print(f'Installer payload: {pkg.name} {pkg.version} {pkg.architecture} sha256={pkg.sha256}')
+    if 'eonox-updater' in payload.packages:
+        if payload.key:
+            print('Update verification keyring sha256=' + payload.key_sha256)
+        else:
+            print('WARNING: No trusted.gpg supplied. Provision the public key before updating.')
+    return payload
 
 
 def check_contents(package):
@@ -99,30 +101,44 @@ def check_contents(package):
         raise ValueError('Missing package entries: ' + ', '.join(sorted(required - seen)))
 
 
-def add_installer(job, package, sha):
+def installer_script(hashes):
+    script = (HERE/'install-management').read_bytes()
+    if script.count(b'@SHA256SUMS@') != 1:
+        raise ValueError('Installer must check the package hashes')
+    lines = [digest + '  ' + name for name, digest in sorted(hashes.items())]
+    return script.replace(b'@SHA256SUMS@', '\n'.join(lines).encode('ascii'))
+
+
+def add_installer(job, payload):
     overlay = job/'image'
-    deb = overlay/PACKAGE
-    deb.parent.mkdir(parents=True)
-    shutil.copyfile(package, deb)
-    if image.sha(deb) != sha:
-        raise ValueError('Package changed during preparation')
-    script = (HERE/'install-management').read_text()
-    if script.count('@SHA256@') != 1:
-        raise ValueError('Installer must check the package hash')
-    (overlay/INSTALL).write_text(script.replace('@SHA256@', sha))
+    (overlay/PAYLOAD).mkdir(parents=True)
+    for name, path, digest in payload.files():
+        dest = overlay/PAYLOAD/name
+        shutil.copyfile(path, dest)
+        if image.sha(dest) != digest:
+            raise ValueError('Installer input changed during preparation: ' + name)
+    (overlay/INSTALL).write_bytes(installer_script(payload.hashes()))
+    if 'eonox-updater' in payload.packages:
+        with (overlay/'config/package-lists/base.list.chroot').open('a') as packages:
+            packages.write('\npython3\nsqv\napt\nlibvirt-clients\n')
     preseed = overlay/'config/includes.installer/preseed.cfg'
     if preseed.read_text().count('preseed/late_command') != 1:
         raise ValueError('Unexpected late command count')
     change(preseed, LATE+'/bin/sh /eonox-finalize\n', COMMAND+'\n')
     menu = overlay/'config/hooks/live/0900-boot-menu.hook.binary'
-    change(menu, ' /  OS only', ' /  Managed installer')
+    managed = 'eonoxd' in payload.packages
+    label = 'Managed installer' if managed else 'Custom installer'
+    title = 'Eonox with management' if managed else 'Eonox with local packages'
+    change(menu, ' /  OS only', ' /  '+label)
     for quote in ("menuentry '", 'menu label '):
         change(menu, quote+'Install Eonox OS (text, choose disk manually)',
-               quote+'Install Eonox with management (choose disk manually)')
-    change(overlay/'auto/config', 'Eonox development base - no eonoxd', 'Eonox with management')
+               quote+'Install '+title+' (choose disk manually)')
+    change(overlay/'auto/config', 'Eonox development base - no eonoxd', title)
     change(overlay/'auto/config', 'EONOX_OS_DEV', 'EONOX_MANAGED')
     with (job/'packages/image-files.txt').open('a') as manifest:
-        manifest.write(PACKAGE+'\n'+INSTALL+'\n')
+        for name in payload.hashes():
+            manifest.write(str(PAYLOAD/name)+'\n')
+        manifest.write(INSTALL+'\n')
 
 
 def load_builder(job):
@@ -132,14 +148,19 @@ def load_builder(job):
     return builder
 
 
-def verify_installer(iso, sha):
+def verify_installer(iso, hashes):
     with tempfile.TemporaryDirectory(dir=iso.parent) as tmp:
-        deb = Path(tmp)/'payload.deb'
+        folder = Path(tmp)/'payload'
         image.run(['xorriso', '-osirrox', 'on', '-indev', iso,
-                   '-extract', '/eonox/eonoxd.deb', deb],
+                   '-extract', '/eonox', folder],
                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if image.sha(deb) != sha:
-            raise ValueError('Installer package hash mismatch')
+        if {p.name for p in folder.iterdir()} != set(hashes):
+            raise ValueError('Unexpected installer payload file list')
+        for name, digest in hashes.items():
+            path = folder/name
+            if path.is_symlink() or not path.is_file() or image.sha(path) != digest:
+                raise ValueError('Installer package hash mismatch: ' + name)
+        installer_packages.check_dependencies(iso.parent/'inspection/filesystem.squashfs', folder)
     audit = iso.parent/'inspection'
     preseed = (audit/'installer-preseed.cfg').read_text()
     if [line for line in preseed.splitlines() if 'preseed/late_command' in line] != [COMMAND]:
@@ -148,7 +169,7 @@ def verify_installer(iso, sha):
     script = subprocess.check_output(
         ['cpio', '-i', '--to-stdout', '--quiet', 'eonox-install', './eonox-install'],
         input=initrd)
-    if script != (HERE/'install-management').read_bytes().replace(b'@SHA256@', sha.encode()):
+    if script != installer_script(hashes):
         raise ValueError('Managed installer script differs from reviewed input')
 
 
@@ -161,8 +182,7 @@ def private_dir(path):
     return path
 
 
-def prepare(package, intel):
-    version, digest = check_package(package)
+def prepare(payload, intel):
     inputs, kernel = image.resolve_kernel()
     work = private_dir(ROOT/'build')
     job = Path(tempfile.mkdtemp(prefix='managed-', dir=work))
@@ -170,7 +190,7 @@ def prepare(package, intel):
     copy_recipe(job)
     # Pin this isolated job to the verified kernel, including a local rebuild's digest.
     (job/'packages/inputs.json').write_text(json.dumps(inputs, indent=2)+'\n')
-    add_installer(job, package, digest)
+    add_installer(job, payload)
     builder = load_builder(job)
     previous = os.environ.get('EONOX_KERNEL_DEB')
     try:
@@ -181,25 +201,29 @@ def prepare(package, intel):
             del os.environ['EONOX_KERNEL_DEB']
         else:
             os.environ['EONOX_KERNEL_DEB'] = previous
-    metadata = {'private_installer': True, 'package': 'eonoxd', 'version': version,
-                'package_sha256': digest, 'intel_sriov': intel,
+    metadata = {'private_installer': True, 'packages': [p.record() for p in payload.packages.values()],
+                'files': payload.hashes(), 'intel_sriov': intel,
                 'kernel': inputs['kernel']['version'], 'kernel_sha256': inputs['kernel']['sha256'],
                 'recipe_sha256': builder.recipe_hash(intel)}
+    # Keep the original application fields for existing manifest consumers.
+    if app := payload.packages.get('eonoxd'):
+        metadata.update(package=app.name, version=app.version, package_sha256=app.sha256)
     (job/'installer.json').write_text(json.dumps(metadata, indent=2)+'\n')
     return builder, prepared, metadata
 
 
-def compose(package, intel, *, assemble):
+def compose(path, intel, *, assemble, single=False):
     with image.iso_lock(ROOT):
         if assemble:
             destination = image.reset_iso(ROOT, 'managed-', 'build', 'installer.json', export='managed')
-        builder, prepared, metadata = prepare(package, intel)
+        payload = check_packages(path, single=single)
+        builder, prepared, metadata = prepare(payload, intel)
         if not assemble:
             print('Managed installer prepared. No ISO assembled.')
             return
         iso = builder.assemble(prepared)
         receipt = builder.inspect(iso)
-        verify_installer(iso, metadata['package_sha256'])
+        verify_installer(iso, metadata['files'])
         export_installer(iso, metadata, receipt, destination)
 
 
@@ -223,16 +247,16 @@ def main():
     args = parser.parse_args()
     if os.geteuid() == 0:
         parser.error('Run as an ordinary user. The builder invokes sudo when needed.')
-    value = os.getenv('EONOXD_DEB', '')
-    if not value.strip():
-        parser.error('Supply EONOXD_DEB or omit it entirely for an OS-only build')
-    package = Path(os.path.abspath(value))
+    options = [k for k in ('EONOX_DEBS', 'EONOXD_DEB') if k in os.environ]
+    if len(options) != 1 or not os.environ[options[0]].strip():
+        parser.error('Supply one EONOX_DEBS directory or omit it for an OS-only build')
+    single = options[0] == 'EONOXD_DEB'
+    path = Path(os.path.abspath(os.environ[options[0]]))
     if args.action == 'preflight':
-        version, digest = check_package(package)
+        check_packages(path, single=single)
         image.preflight()
-        print(f'Installer payload: eonoxd {version} sha256={digest}')
     else:
-        compose(package, args.intel_sriov, assemble=args.action == 'iso')
+        compose(path, args.intel_sriov, assemble=args.action == 'iso', single=single)
 
 
 if __name__ == '__main__':
